@@ -473,7 +473,7 @@ function renderOnboarding() {
         el(
           'div',
           { className: 'stack-xs', style: { gap: '2px' } },
-          el('span', { className: 'metric-sub', text: 'Personal Finance · KGS' }),
+          el('span', { className: 'metric-sub', text: 'Ledger · KGS' }),
           el('h1', { style: { margin: 0, fontSize: '22px', letterSpacing: '-0.02em' }, text: 'Добро пожаловать' }),
         ),
       ),
