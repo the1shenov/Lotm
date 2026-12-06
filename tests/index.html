@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Personal Finance — Тесты бизнес-логики</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 20px;
+      background: #0B0B0D;
+      color: #F5F5F7;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+    .summary {
+      padding: 16px;
+      border-radius: 16px;
+      background: #16161A;
+      border: 1px solid rgba(255,255,255,0.08);
+      margin-bottom: 16px;
+      font-weight: 700;
+    }
+    .summary.ok { border-color: #5DD6A0; color: #5DD6A0; }
+    .summary.fail { border-color: #FF777F; color: #FF777F; }
+    .row {
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: #16161A;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 14px;
+    }
+    .badge-pass { color: #5DD6A0; font-weight: 700; }
+    .badge-fail { color: #FF777F; font-weight: 700; }
+    pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      border-radius: 10px;
+      background: #202026;
+      color: #FF777F;
+      overflow-x: auto;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Автоматические тесты Personal Finance</h1>
+    <div id="summary" class="summary">Запуск тестов...</div>
+    <div id="results"></div>
+  </div>
+  <script type="module">
+    import { runAll } from './harness.js';
+    import './finance.test.js';
+    import './storage.test.js';
+    import './accounts-transactions.test.js';
+    import './analytics-budget.test.js';
+    import './import-export-security.test.js';
+
+    const summaryEl = document.getElementById('summary');
+    const resultsEl = document.getElementById('results');
+
+    const summary = await runAll();
+    summaryEl.textContent = `Всего: ${summary.total} · Пройдено: ${summary.passed} · Ошибок: ${summary.failed}`;
+    summaryEl.classList.add(summary.failed === 0 ? 'ok' : 'fail');
+    summaryEl.dataset.passed = String(summary.passed);
+    summaryEl.dataset.failed = String(summary.failed);
+    summaryEl.dataset.total = String(summary.total);
+
+    for (const r of summary.results) {
+      const card = document.createElement('div');
+      card.className = 'row';
+      const title = document.createElement('span');
+      title.textContent = `${r.suiteName} :: ${r.name}`;
+      const badge = document.createElement('span');
+      badge.className = r.ok ? 'badge-pass' : 'badge-fail';
+      badge.textContent = r.ok ? 'PASS' : 'FAIL';
+      card.appendChild(title);
+      card.appendChild(badge);
+      resultsEl.appendChild(card);
+
+      if (!r.ok && r.error) {
+        const pre = document.createElement('pre');
+        pre.textContent = String(r.error.stack || r.error);
+        resultsEl.appendChild(pre);
+      }
+    }
+  </script>
+</body>
+</html>
