@@ -1738,7 +1738,9 @@ function openTransactionSheet({ defaultType = 'expense', editTxId = null, defaul
     },
   });
 
-  setTimeout(() => amountInput.focus(), 60);
+  if (!editingTx) {
+    amountInput.focus({ preventScroll: true });
+  }
 }
 
 // ============================================================================

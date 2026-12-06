@@ -1386,6 +1386,7 @@ html[data-theme="light"] .nav-fab {
 
 .sheet-body {
   flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 14px 16px;
@@ -1538,6 +1539,11 @@ html[data-theme="light"] .nav-fab {
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+}
+
+#sheet-root:not([hidden]) ~ #toast-root {
+  bottom: auto;
+  top: max(12px, env(safe-area-inset-top));
 }
 
 .toast-item {
