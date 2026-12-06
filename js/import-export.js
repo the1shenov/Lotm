@@ -136,10 +136,48 @@ export function previewAndValidateBackup(jsonString) {
     };
   }
 
-  const candidateData = parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed;
-  const createdAt = typeof parsed.createdAt === 'string' ? parsed.createdAt : '';
-
   try {
+    const wrapped = Object.hasOwn(parsed, 'data') || Object.hasOwn(parsed, 'app');
+    const candidateData = wrapped ? parsed.data : parsed;
+    if (wrapped && (parsed.app !== 'Personal Finance' ||
+        parsed.schemaVersion !== (candidateData?.schemaVersion ?? 1))) {
+      throw new Error('Неверный формат или версия резервной копии');
+    }
+    if (!Array.isArray(candidateData?.accounts) || !Array.isArray(candidateData.transactions)) {
+      throw new Error('В копии отсутствуют списки счетов или операций');
+    }
+    if (candidateData.schemaVersion == null && !('settings' in candidateData && 'categories' in candidateData)) {
+      throw new Error('Не удалось распознать старый формат резервной копии');
+    }
+    if (candidateData.schemaVersion === SCHEMA_VERSION) {
+      const original = validateState(candidateData);
+      if (!original.valid) throw new Error(original.errors[0]);
+    } else {
+      for (const field of ['categories', 'goals', 'recurring']) {
+        if (field in candidateData && !Array.isArray(candidateData[field])) {
+          throw new Error(`Некорректный раздел: ${field}`);
+        }
+      }
+      for (const field of ['settings', 'budgets']) {
+        if (field in candidateData && (!candidateData[field] ||
+            typeof candidateData[field] !== 'object' || Array.isArray(candidateData[field]))) {
+          throw new Error(`Некорректный раздел: ${field}`);
+        }
+      }
+      for (const goal of candidateData.goals || []) {
+        if (goal && 'manualContributions' in goal && !Array.isArray(goal.manualContributions)) {
+          throw new Error('Некорректная история пополнений');
+        }
+      }
+      for (const budget of Object.values(candidateData.budgets || {})) {
+        if (!budget || typeof budget !== 'object' || Array.isArray(budget) ||
+            ('categoryLimits' in budget && (!budget.categoryLimits ||
+              typeof budget.categoryLimits !== 'object' || Array.isArray(budget.categoryLimits)))) {
+          throw new Error('Некорректный бюджет');
+        }
+      }
+    }
+    const createdAt = typeof parsed.createdAt === 'string' ? parsed.createdAt : '';
     const migrated = migrateState(candidateData);
     const check = validateState(migrated);
     if (!check.valid) {
@@ -322,7 +360,9 @@ export function guessCSVColumnMapping(headers) {
   const findCol = (patterns) => lower.findIndex((h) => patterns.some((p) => h.includes(p)));
 
   return {
-    dateCol: Math.max(0, findCol(['дата', 'date', 'время', 'time'])),
+    dateCol: Math.max(0, findCol(['дата', 'date'])),
+    timeCol: findCol(['время', 'time']),
+    currencyCol: findCol(['валюта', 'currency']),
     amountCol: findCol(['сумма', 'amount', 'итого', 'sum']),
     debitCol: findCol(['расход', 'списание', 'debit']),
     creditCol: findCol(['приход', 'поступление', 'доход', 'credit']),
@@ -335,13 +375,37 @@ export function guessCSVColumnMapping(headers) {
 function resolveTypeHint(rawType) {
   const t = String(rawType || '').trim().toLowerCase();
   if (!t) return null;
-  if (['доход', 'приход', 'поступление', 'зачисление', 'income', 'credit', '+'].some((w) => t.includes(w))) {
+  if (['доход', 'приход', 'поступление', 'зачисление', 'income', 'credit', '+'].includes(t)) {
     return 'income';
   }
-  if (['расход', 'списание', 'оплата', 'покупка', 'expense', 'debit', '-'].some((w) => t.includes(w))) {
+  if (['расход', 'списание', 'оплата', 'покупка', 'expense', 'debit', '-'].includes(t)) {
     return 'expense';
   }
   return null;
+}
+
+const currencyCodes = new Map([
+  ['сом', 'KGS'], ['₽', 'RUB'], ['$', 'USD'], ['€', 'EUR'],
+]);
+
+function checkCurrency(label, currency) {
+  const code = currencyCodes.get(label.toLowerCase()) || label.toUpperCase();
+  if (code !== currency) throw new Error(`Валюта ${label} отличается от ${currency}`);
+}
+
+function readBankAmount(raw, currency, allowZero) {
+  let text = String(raw ?? '').trim();
+  const label = text.match(/^[a-zа-яё₽$€]+|[a-zа-яё₽$€]+$/iu);
+  if (label) {
+    checkCurrency(label[0], currency);
+    text = text.replace(label[0], '').trim();
+  }
+  return { amount: parseAmountToTyiyn(text, { allowZero, allowNegative: true }), explicitPlus: text.startsWith('+') };
+}
+
+function duplicateKey(tx) {
+  return JSON.stringify([tx.accountId, tx.type, tx.date, tx.time || '', tx.amount,
+    (tx.comment || '').trim().toLowerCase()]);
 }
 
 export function previewBankCSVImport(rows, mapping, state) {
@@ -361,6 +425,8 @@ export function previewBankCSVImport(rows, mapping, state) {
     catLookup.set(`${cat.type}:${cat.name.trim().toLowerCase()}`, cat.id);
   }
 
+  const seen = new Set(state.transactions.map(duplicateKey));
+  const currency = state.settings.currencyCode;
   const items = [];
   let validCount = 0;
   let errorCount = 0;
@@ -377,27 +443,31 @@ export function previewBankCSVImport(rows, mapping, state) {
         throw new Error(`Некорректная дата: «${String(rawDate || '').trim()}»`);
       }
 
-      let txType = mapping.defaultType === 'income' ? 'income' : 'expense';
-      let amountTyiyn = 0;
-
-      const typeHint = mapping.typeCol >= 0 ? resolveTypeHint(row[mapping.typeCol]) : null;
-
-      if (mapping.amountCol >= 0 && mapping.amountCol !== null && mapping.amountCol !== undefined) {
-        const rawAmt = String(row[mapping.amountCol] ?? '').trim();
-        // Strip currency labels like KGS / сом / RUB while keeping digits, sign, comma, dot
-        const cleanedAmt = rawAmt.replace(/(?:KGS|сом|RUB|USD|EUR|₽|\$|€)/gi, '').trim();
-        const signed = parseAmountToTyiyn(cleanedAmt, { allowZero: false, allowNegative: true });
-        if (signed < 0) {
-          txType = 'expense';
-          amountTyiyn = -signed;
-        } else {
-          amountTyiyn = signed;
-          if (typeHint) {
-            txType = typeHint;
-          } else if (cleanedAmt.startsWith('+')) {
-            txType = 'income';
-          }
+      for (const col of mapping.amountCol >= 0 ? [mapping.amountCol] : [mapping.debitCol, mapping.creditCol]) {
+        const header = mapping.headers?.[col] || '';
+        for (const label of header.match(/\b(?:KGS|USD|EUR|RUB|GBP|KZT|CNY)\b|[€₽$]|сом/giu) || []) {
+          checkCurrency(label, currency);
         }
+      }
+      const currencyCell = mapping.currencyCol >= 0 ? String(row[mapping.currencyCol] ?? '').trim() : '';
+      if (currencyCell) checkCurrency(currencyCell, currency);
+      if (mapping.timeCol >= 0 && mapping.timeCol !== mapping.dateCol && row[mapping.timeCol]) {
+        const time = String(row[mapping.timeCol]).trim();
+        if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Некорректное время');
+        parsedDate.time = time;
+      }
+      let txType;
+      let amountTyiyn;
+      const rawType = mapping.typeCol >= 0 ? String(row[mapping.typeCol] || '').trim() : '';
+      const typeHint = resolveTypeHint(rawType);
+      if (rawType && !typeHint) throw new Error('Неизвестный тип операции');
+
+      if (Number.isInteger(mapping.amountCol) && mapping.amountCol >= 0) {
+        const { amount, explicitPlus } = readBankAmount(row[mapping.amountCol], currency, false);
+        const signType = amount < 0 ? 'expense' : explicitPlus ? 'income' : null;
+        if (typeHint && signType && typeHint !== signType) throw new Error('Тип противоречит знаку суммы');
+        txType = typeHint || signType || mapping.defaultType || 'income';
+        amountTyiyn = Math.abs(amount);
       } else {
         const hasDebit = mapping.debitCol >= 0;
         const hasCredit = mapping.creditCol >= 0;
@@ -406,8 +476,8 @@ export function previewBankCSVImport(rows, mapping, state) {
         }
         const debitRaw = hasDebit ? String(row[mapping.debitCol] || '').trim() : '';
         const creditRaw = hasCredit ? String(row[mapping.creditCol] || '').trim() : '';
-        const debitVal = debitRaw ? Math.abs(parseAmountToTyiyn(debitRaw, { allowZero: true, allowNegative: true })) : 0;
-        const creditVal = creditRaw ? Math.abs(parseAmountToTyiyn(creditRaw, { allowZero: true, allowNegative: true })) : 0;
+        const debitVal = debitRaw ? Math.abs(readBankAmount(debitRaw, currency, true).amount) : 0;
+        const creditVal = creditRaw ? Math.abs(readBankAmount(creditRaw, currency, true).amount) : 0;
 
         if (debitVal > 0 && creditVal === 0) {
           txType = 'expense';
@@ -427,14 +497,10 @@ export function previewBankCSVImport(rows, mapping, state) {
         categoryId = txType === 'income' ? defaultIncomeCat : defaultExpenseCat;
       }
 
-      const normalizedComment = comment.toLowerCase();
-      const isDuplicate = state.transactions.some((existing) => (
-        existing.type === txType &&
-        existing.date === parsedDate.date &&
-        existing.amount === amountTyiyn &&
-        existing.accountId === targetAccountId &&
-        (!normalizedComment || existing.comment.trim().toLowerCase() === normalizedComment)
-      ));
+      if (typeHint && txType !== typeHint) throw new Error('Тип противоречит направлению операции');
+      const key = duplicateKey({ accountId: targetAccountId, type: txType, ...parsedDate, amount: amountTyiyn, comment });
+      const isDuplicate = seen.has(key);
+      seen.add(key);
 
       if (isDuplicate) duplicateCount += 1;
       validCount += 1;
@@ -475,6 +541,7 @@ export function previewBankCSVImport(rows, mapping, state) {
 }
 
 export function applyBankCSVImport(state, previewItems, { skipDuplicates = true } = {}) {
+  const seen = new Set(state.transactions.map(duplicateKey));
   let nextState = state;
   let importedCount = 0;
   let skippedDuplicates = 0;
@@ -485,11 +552,13 @@ export function applyBankCSVImport(state, previewItems, { skipDuplicates = true 
       skippedErrors += 1;
       continue;
     }
-    if (skipDuplicates && item.isDuplicate) {
+    const key = duplicateKey(item.txDraft);
+    if (skipDuplicates && seen.has(key)) {
       skippedDuplicates += 1;
       continue;
     }
     const res = createTransaction(nextState, item.txDraft);
+    seen.add(key);
     nextState = res.state;
     importedCount += 1;
   }

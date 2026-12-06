@@ -6,6 +6,7 @@ import {
   DEMO_FLAG_KEY,
   PRESET_CATEGORIES,
   createDefaultState,
+  createStorageSession,
   migrateState,
   validateState,
   loadState,
@@ -214,5 +215,53 @@ suite('Storage — Demo Mode Isolation & Usage Info', () => {
     const afterReset = loadState(storage);
     assert.equal(afterReset.state.accounts.length, 0);
     assert.equal(afterReset.state.onboardingCompleted, false);
+  });
+});
+
+suite('Storage — concurrent browser sessions', () => {
+  function testLocks() {
+    let queue = Promise.resolve();
+    return { request(name, operation) {
+      const result = queue.then(operation);
+      queue = result.catch(() => {});
+      return result;
+    } };
+  }
+
+  test('two writers with the same snapshot cannot overwrite one another', async () => {
+    const store = createMemoryStorage();
+    const locks = testLocks();
+    const a = createStorageSession(store, locks);
+    const b = createStorageSession(store, locks);
+    const [first, second] = await Promise.all([a.load(), b.load()]);
+    first.state.settings.userName = 'First';
+    second.state.settings.userName = 'Second';
+    const results = await Promise.allSettled([
+      a.write(s => saveState(first.state, s)),
+      b.write(s => saveState(second.state, s)),
+    ]);
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    assert.equal(results.filter(r => r.status === 'rejected').length, 1);
+    assert.ok(['First', 'Second'].includes(loadState(store).state.settings.userName));
+  });
+
+  test('a stale demo tab cannot save into personal storage', async () => {
+    const store = createMemoryStorage();
+    const locks = testLocks();
+    const a = createStorageSession(store, locks);
+    const b = createStorageSession(store, locks);
+    await a.load();
+    await a.write(enableDemoMode);
+    const demo = await b.load();
+    await a.write(disableDemoMode);
+    const [result] = await Promise.allSettled([b.write(s => saveState(demo.state, s))]);
+    assert.equal(result.status, 'rejected');
+    assert.equal(store.getItem(STORAGE_KEY), null);
+  });
+
+  test('failed demo initialization keeps the personal profile active', () => {
+    const store = createMemoryStorage({ throwOnSet: { name: 'QuotaExceededError' } });
+    assert.equal(enableDemoMode(store).ok, false);
+    assert.equal(isDemoMode(store), false);
   });
 });

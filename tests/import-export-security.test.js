@@ -169,3 +169,48 @@ suite('Import/Export — Universal Bank CSV Parser & Column Mapping', () => {
     assert.equal(applied.state.transactions.length, 3);
   });
 });
+
+suite('Import — financial data integrity', () => {
+  test('rejects unrelated JSON, broken sections and mismatched envelopes before migration', () => {
+    const state = seedImportExportState();
+    for (const input of [{}, [], {accounts: [], transactions: []},
+      {...state, transactions: {}}, {...state, budgets: []},
+      {...createBackupPayload(state), app: 'Other'},
+      {...createBackupPayload(state), schemaVersion: 1}]) {
+      const preview = previewAndValidateBackup(JSON.stringify(input));
+      assert.equal(preview.valid, false);
+      assert.equal(preview.migratedState, null);
+    }
+    assert.equal(previewAndValidateBackup(JSON.stringify(state)).valid, true);
+    assert.equal(previewAndValidateBackup(JSON.stringify({...state, schemaVersion: 1})).valid, true);
+  });
+
+  test('checks currency in amount, header and currency column, and respects signed amounts', () => {
+    const state = seedImportExportState();
+    const mapping = { dateCol: 0, amountCol: 1, currencyCol: 2, typeCol: 3, targetAccountId: state.accounts[0].id };
+    const rows = [
+      ['2026-12-04', '10 сом', 'KGS'], ['2026-12-04', '-10', 'сом'],
+      ['2026-12-04', '10 USD', 'KGS'], ['2026-12-04', '10', 'EUR'],
+      ['2026-12-04', '-10', 'KGS', 'Доход'], ['2026-12-04', '10', 'KGS', 'Перевод'],
+    ];
+    const preview = previewBankCSVImport(rows, mapping, state);
+    assert.equal(preview.errorCount, 4);
+    assert.equal(preview.items[0].txDraft.type, 'income');
+    assert.equal(preview.items[1].txDraft.type, 'expense');
+    assert.equal(previewBankCSVImport(rows.slice(0, 1), {...mapping, headers: ['Дата', 'Сумма USD']}, state).errorCount, 1);
+    assert.equal(previewBankCSVImport([['2026-12-04', '20 €']], {...mapping, amountCol: -1, debitCol: 1}, state).errorCount, 1);
+  });
+
+  test('checks duplicates within a file and against current data at apply time', () => {
+    const state = seedImportExportState();
+    const mapping = { dateCol: 0, timeCol: 1, amountCol: 2, commentCol: 3, targetAccountId: state.accounts[0].id };
+    const row = ['2026-12-04', '09:00', '-30', 'Проезд'];
+    const preview = previewBankCSVImport([row, row, [...row.slice(0, 3), ''], [row[0], '10:00', ...row.slice(2)]], mapping, state);
+    assert.equal(preview.duplicateCount, 1);
+    const initial = applyBankCSVImport(state, preview.items.slice(0, 1));
+    const next = applyBankCSVImport(initial.state, preview.items);
+    assert.equal(next.importedCount, 2);
+    assert.equal(applyBankCSVImport(next.state, preview.items).importedCount, 0);
+    assert.equal(applyBankCSVImport(state, preview.items, { skipDuplicates: false }).importedCount, 4);
+  });
+});
