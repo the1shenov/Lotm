@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0B0B0D">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Personal Finance — автономное мобильное PWA-приложение для учёта доходов, расходов, бюджетов, целей и финансовой аналитики.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Personal Finance">
+  <title>Personal Finance — Личные финансы</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icons/favicon.svg">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body data-animations="on">
+  <div id="app-shell" class="app-shell">
+    <!-- Top system banners (offline / SW update / demo mode) -->
+    <div id="banner-stack" class="banner-stack" aria-live="polite"></div>
+
+    <!-- Main scrollable view area -->
+    <main id="main-content" class="main-content">
+      <section id="view-home" class="app-view" data-view="home" aria-label="Главная"></section>
+      <section id="view-analytics" class="app-view" data-view="analytics" aria-label="Аналитика" hidden></section>
+      <section id="view-planning" class="app-view" data-view="planning" aria-label="Планирование" hidden></section>
+      <section id="view-settings" class="app-view" data-view="settings" aria-label="Настройки" hidden></section>
+    </main>
+
+    <!-- Fixed 5-item bottom navigation -->
+    <nav id="bottom-nav" class="bottom-nav" aria-label="Основная навигация">
+      <button type="button" class="nav-item is-active" data-nav="home" aria-label="Главная" aria-current="page">
+        <span class="nav-icon" data-icon-slot="home"></span>
+        <span class="nav-label">Главная</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="analytics" aria-label="Аналитика">
+        <span class="nav-icon" data-icon-slot="analytics"></span>
+        <span class="nav-label">Аналитика</span>
+      </button>
+      <button type="button" class="nav-fab" id="nav-add-btn" aria-label="Добавить операцию">
+        <span class="nav-fab-icon" data-icon-slot="add"></span>
+      </button>
+      <button type="button" class="nav-item" data-nav="planning" aria-label="Планирование">
+        <span class="nav-icon" data-icon-slot="planning"></span>
+        <span class="nav-label">Планы</span>
+      </button>
+      <button type="button" class="nav-item" data-nav="settings" aria-label="Настройки">
+        <span class="nav-icon" data-icon-slot="settings"></span>
+        <span class="nav-label">Настройки</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Overlays: Onboarding, Bottom Sheets, Confirm Dialogs, Toasts -->
+  <div id="onboarding-root" class="onboarding-root" hidden></div>
+  <div id="sheet-root" class="sheet-root" hidden></div>
+  <div id="dialog-root" class="dialog-root" hidden></div>
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
