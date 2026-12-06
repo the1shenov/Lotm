@@ -77,13 +77,16 @@ import {
 } from './charts.js';
 import {
   applyBankCSVImport,
+  applyMBankImport,
   createBackupPayload,
   exportTransactionsToCSV,
   guessCSVColumnMapping,
   parseCSVText,
   previewAndValidateBackup,
   previewBankCSVImport,
+  previewMBankImport,
 } from './import-export.js';
+import { MBANK_MAX_BYTES } from './mbank-workbook.js';
 import {
   BottomSheetManager,
   PICKABLE_CATEGORY_ICONS,
@@ -3408,14 +3411,18 @@ function renderSettingsView() {
 
   const csvFileInput = el('input', {
     type: 'file',
-    accept: '.csv,.txt,text/csv',
+    accept: '.csv,.txt,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     hidden: true,
     onChange: async (e) => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
-      const text = await file.text();
-      openCSVImportSheet(text);
+      try {
+        if (/\.xlsx?$/i.test(file.name)) openMBankImportSheet(await readMBankFile(file));
+        else openCSVImportSheet(await file.text());
+      } catch (error) {
+        toastManager.show(error.message || 'Не удалось открыть выписку');
+      }
     },
   });
 
@@ -3431,7 +3438,7 @@ function renderSettingsView() {
     el(
       'button',
       { type: 'button', className: 'settings-row', onClick: () => csvFileInput.click() },
-      el('div', { className: 'settings-row-meta' }, el('div', { className: 'settings-row-title', text: 'Импорт банковской выписки (CSV)' }), el('div', { className: 'settings-row-sub', text: 'Сопоставление колонок и поиск дубликатов' })),
+      el('div', { className: 'settings-row-meta' }, el('div', { className: 'settings-row-title', text: 'Импорт банковской выписки' }), el('div', { className: 'settings-row-sub', text: 'MBank XLS/XLSX или CSV · без отправки файла' })),
       icon('upload', 18, 'text-accent'),
     ),
     el(
@@ -3657,6 +3664,190 @@ function openBackupRestorePreviewSheet(jsonText) {
           },
         }),
       );
+    },
+  });
+}
+
+async function readMBankFile(file) {
+  if (file.size > MBANK_MAX_BYTES) throw new Error('Выберите Excel-файл размером до 10 МБ');
+  const bytes = await file.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./mbank-worker.js', import.meta.url));
+    const finish = (callback, value) => {
+      clearTimeout(timer);
+      worker.terminate();
+      callback(value);
+    };
+    const timer = setTimeout(() => finish(reject, new Error('Excel-файл слишком сложный или повреждён')), 30000);
+    worker.onmessage = ({ data }) => {
+      if (data.error) finish(reject, new Error(data.error));
+      else finish(resolve, data.statement);
+    };
+    worker.onerror = () => finish(reject, new Error('Не удалось запустить локальный разбор Excel'));
+    worker.postMessage(bytes, [bytes]);
+  });
+}
+
+function formatBankBalance(value) {
+  if (value === null) return 'не указан';
+  const sign = value < 0n ? '−' : '';
+  const abs = value < 0n ? -value : value;
+  const whole = new Intl.NumberFormat('ru-KG').format(abs / 100n);
+  return `${sign}${whole},${String(abs % 100n).padStart(2, '0')} ${state.settings.currencySymbol || 'сом'}`;
+}
+
+function openMBankImportSheet(statement) {
+  const accounts = state.accounts.filter((a) => !a.archived);
+  if (!accounts.length) {
+    toastManager.show('Сначала создайте хотя бы один счёт для импорта');
+    return;
+  }
+
+  const pageSize = 25;
+  const decisions = new Map();
+  const previewSlot = el('div', { className: 'stack-sm' });
+  let accountId = '';
+  let page = 0;
+  let preview = null;
+  let saving = false;
+
+  function refresh() {
+    clearNode(previewSlot);
+    if (!accountId) {
+      previewSlot.append(el('p', { className: 'text-muted', text: 'Выберите счёт, чтобы увидеть все строки и возможные повторы.' }));
+      return;
+    }
+    if (!preview) {
+      try {
+        preview = previewMBankImport(statement, accountId, state);
+      } catch (err) {
+        previewSlot.append(el('p', { className: 'inline-error', text: err.message }));
+        return;
+      }
+    }
+
+    const { reconciliation: balance } = preview;
+    const message = {
+      matched: 'Банковские остатки сходятся.',
+      invalid: 'Сверка недоступна: в файле некорректный банковский остаток.',
+      missing: 'Сверка недоступна: в файле не указан один из остатков.',
+      mismatch: 'Остатки не сходятся. Проверьте выписку. Приложение не создаст корректирующую операцию.',
+      incomplete: 'В выписке есть строки с ошибками. Сверка остатков неполная.',
+    }[balance.status];
+    previewSlot.append(el('div', { className: 'stack-sm' },
+      el('strong', { className: balance.status === 'matched' ? 'text-income' : 'text-warning', text: message }),
+      el('span', { className: 'text-muted', text: `Начало: ${formatBankBalance(balance.opening)} · Конец по банку: ${formatBankBalance(balance.closing)}` }),
+      el('span', { className: 'text-muted', text: `Конец по всем строкам файла: ${formatBankBalance(balance.calculated)}${balance.difference === null ? '' : ` · Разница: ${formatBankBalance(balance.difference)}`}` }),
+      el('span', { className: 'text-muted', text: `Строк: ${preview.items.length} · Совпадений: ${preview.duplicateCount} · Ошибок: ${preview.errorCount}` }),
+      el('span', { className: 'text-muted', text: 'Совпадения по умолчанию пропускаются. Включите строку, если это отдельный платёж. Категорию можно поменять до импорта.' }),
+    ));
+
+    const from = page * pageSize;
+    const to = Math.min(from + pageSize, preview.items.length);
+    const categories = Object.fromEntries(['income', 'expense'].map((type) =>
+      [type, state.categories.filter((category) => !category.archived && category.type === type)]));
+    for (const item of preview.items.slice(from, to)) {
+      const tx = item.txDraft;
+      const caption = tx ? `#${item.rowIndex} · ${tx.date}${tx.time ? ' ' + tx.time : ''} · ${tx.type === 'income' ? '+' : '−'}${fmt(tx.amount)}` : `#${item.rowIndex} · ${item.statementDate || 'Дата не распознана'}`;
+      const controls = [];
+      if (item.valid) {
+        const choice = decisions.get(item.rowIndex) || {};
+        const select = el('select', {
+          className: 'field-select', 'aria-label': `Категория, строка ${item.rowIndex}`,
+          onChange: (event) => {
+            choice.categoryId = event.target.value;
+            decisions.set(item.rowIndex, choice);
+          },
+        }, el('option', { value: '', text: 'Выберите категорию', selected: !tx.categoryId }),
+        ...categories[tx.type].map((c) => el('option', {
+          value: c.id, text: c.name, selected: c.id === (choice.categoryId ?? tx.categoryId),
+        })));
+        controls.push(
+          el('label', { className: 'row-gap' }, el('input', {
+            type: 'checkbox', checked: choice.include ?? !item.isDuplicate,
+            onChange: ({ target }) => {
+              choice.include = target.checked;
+              decisions.set(item.rowIndex, choice);
+            },
+          }), 'Импортировать строку'),
+          select,
+        );
+      }
+      const match = item.duplicateMatch;
+      const note = !item.valid ? item.error : match
+        ? `${match.kind === 'exact' ? 'Совпадает с операцией в приложении' : 'Возможный повтор (в том числе ручной)'}${match.time ? ' · ' + match.time : ''}${match.comment ? ' · ' + match.comment : ''}`
+        : '';
+      previewSlot.append(el('div', { className: 'stack-sm mbank-preview-row' },
+        el('strong', { text: caption }),
+        item.statementComment ? el('span', { text: item.statementComment }) : null,
+        note ? el('span', { className: item.valid ? 'text-warning' : 'text-expense', text: note }) : null,
+        ...controls,
+      ));
+    }
+    const turnPage = (delta) => {
+      page += delta;
+      refresh();
+      previewSlot.scrollIntoView({ block: 'start' });
+    };
+    previewSlot.append(el('div', { className: 'row-between' },
+      el('button', { type: 'button', className: 'btn-secondary', text: 'Назад', disabled: !page, onClick: () => turnPage(-1) }),
+      el('span', { text: `${from + 1}–${to} из ${preview.items.length}` }),
+      el('button', { type: 'button', className: 'btn-secondary', text: 'Далее', disabled: to >= preview.items.length, onClick: () => turnPage(1) }),
+    ));
+  }
+
+  sheetManager.open({
+    title: 'Импорт выписки MBank',
+    renderBody: (body) => {
+      body.append(el('label', { className: 'field-group' },
+        el('span', { className: 'field-label', text: 'Счёт в приложении' }),
+        el('select', {
+          className: 'field-select',
+          onChange: ({ target }) => {
+            accountId = target.value;
+            page = 0;
+            preview = null;
+            decisions.clear();
+            refresh();
+          },
+        }, el('option', { value: '', text: 'Выберите счёт', selected: true }),
+        ...accounts.map((a) => el('option', { value: a.id, text: a.name }))),
+      ), previewSlot);
+      refresh();
+    },
+    renderFooter: (footer, { close }) => {
+      footer.append(el('button', {
+        type: 'button', className: 'btn-primary', text: 'Импортировать операции',
+        onClick: async ({ currentTarget: button }) => {
+          if (!preview || saving) return;
+          saving = true;
+          button.disabled = true;
+          try {
+            const latest = previewMBankImport(statement, accountId, state);
+            if (latest.items.some((item, i) => item.isDuplicate !== preview.items[i].isDuplicate)) {
+              preview = latest;
+              decisions.clear();
+              refresh();
+              toastManager.show('История изменилась. Проверьте совпадения заново.');
+              return;
+            }
+            const result = applyMBankImport(state, latest, decisions);
+            if (!result.importedCount) {
+              toastManager.show('Нет выбранных операций для импорта');
+              return;
+            }
+            if (await commitState(result.state, { animateBalance: true })) {
+              close();
+              toastManager.show(`Импортировано: ${result.importedCount} · повторы пропущены: ${result.skippedDuplicates} · ошибок: ${result.skippedErrors}`);
+            }
+          } catch (err) {
+            toastManager.show(err.message || 'Не удалось сохранить импорт');
+          } finally {
+            saving = false;
+            button.disabled = false;
+          }
+        },
+      }));
     },
   });
 }

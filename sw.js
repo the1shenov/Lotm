@@ -1,7 +1,7 @@
 // Versioned Offline-First Service Worker (GitHub Pages subpath-safe).
 // Never touches localStorage; caches only static app shell assets relative to registration.scope.
 
-const CACHE_VERSION = 'pf-cache-v1.0.1';
+const CACHE_VERSION = 'pf-cache-v1.0.2';
 
 const PRECACHE_PATHS = [
   './',
@@ -16,6 +16,9 @@ const PRECACHE_PATHS = [
   './js/analytics.js',
   './js/charts.js',
   './js/import-export.js',
+  './js/mbank-workbook.js',
+  './js/mbank-worker.js',
+  './vendor/xlsx.full.min.js',
   './js/ui.js',
   './js/app.js',
   './icons/favicon.svg',
