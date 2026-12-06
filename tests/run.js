@@ -1,6 +1,7 @@
 import { runAll } from './harness.js';
 import './finance.test.js';
 import './storage.test.js';
+import './accounts-transactions.test.js';
 
 const summary = await runAll();
 for (const r of summary.results) {
