@@ -4,6 +4,7 @@ import './storage.test.js';
 import './accounts-transactions.test.js';
 import './analytics-budget.test.js';
 import './import-export-security.test.js';
+import './mbank-import.test.js';
 
 const summary = await runAll();
 for (const r of summary.results) {

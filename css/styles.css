@@ -1778,3 +1778,9 @@ body[data-animations="off"] *::after {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
 }
+
+.mbank-preview-row {
+  padding-block: 0.75rem;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}

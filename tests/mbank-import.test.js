@@ -1,0 +1,127 @@
+import { suite, test, assert } from './harness.js';
+import { parseMBankWorkbook } from '../js/mbank-workbook.js';
+import { previewMBankImport, applyMBankImport } from '../js/import-export.js';
+import { createDefaultState, validateState } from '../js/storage.js';
+import { createAccount } from '../js/accounts.js';
+import { createTransaction } from '../js/transactions.js';
+
+const XLSX = globalThis.XLSX || (await import('../vendor/xlsx.full.min.js')).default;
+const HEADER = ['Дата', 'Получатель/Плательщик', 'Дебет', 'Кредит', 'Операция'];
+const SHOP = ['03.12.2026 09:10', 'Тестовый магазин', '17,00', '0,00', 'QR'];
+const CREDIT = ['03.12.2026 12:20', 'Тестовый плательщик', 0, '50,02', 'Пополнение'];
+
+function book(operations, { format = 'xlsx', opening = '100,00', closing = '133,02', currency = 'KGS', date1904 = false } = {}) {
+  const workbook = XLSX.utils.book_new();
+  workbook.Workbook = { WBProps: { date1904 } };
+  const rows = [
+    [], ['Синтетическая выписка'], [], [`Валюта: ${currency}`], HEADER,
+    ...operations, [],
+    ['Средства на начало периода:', null, opening],
+    ['Списания за период:', null, '17,00'],
+    ['Средства на конец периода:', null, closing],
+    [], ['Дата: 04.12.2026'],
+  ];
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Выписка');
+  return new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: format }));
+}
+
+function ledger() {
+  const { state, account } = createAccount(createDefaultState(), { name: 'Демо-банк', type: 'mbank', initialBalance: 1042 });
+  return { state, id: account.id };
+}
+
+function preview(rows, state, id, options) {
+  return previewMBankImport(parseMBankWorkbook(book(rows, options), XLSX), id, state);
+}
+
+suite('Импорт MBank', () => {
+  for (const format of ['biff8', 'xlsx']) {
+    test(`читает реальные двоичные форматы ${format}, строки и остатки, без угадывания категории`, () => {
+      const { state, id } = ledger();
+      const p = preview([SHOP, CREDIT], state, id, { format });
+      assert.equal(p.validCount, 2);
+      assert.equal(p.errorCount, 0);
+      assert.equal(p.items[0].rowIndex, 6);
+      assert.equal(p.items[0].txDraft.type, 'expense');
+      assert.equal(p.items[0].txDraft.amount, 1700);
+      assert.equal(p.items[0].txDraft.comment, 'Тестовый магазин · QR');
+      assert.equal(p.items[0].txDraft.categoryId, 'cat_exp_other');
+      assert.equal(p.items[1].txDraft.amount, 5002);
+      assert.equal(p.items[1].txDraft.type, 'income');
+      assert.equal(p.reconciliation.status, 'matched');
+      assert.equal(p.reconciliation.calculated, 13302n);
+    });
+  }
+
+  test('числовая дата Excel распознаётся в системах 1900 и 1904', () => {
+    const { state, id } = ledger();
+    const day = Date.UTC(2026, 11, 3);
+    for (const date1904 of [false, true]) {
+      const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+      const serial = (day - epoch) / 86400000 + 0.5;
+      const p = preview([[serial, 'Магазин', 17, 0, 'Оплата']], state, id, { date1904 });
+      assert.equal(p.items[0].txDraft.date, '2026-12-03');
+      assert.equal(p.items[0].txDraft.time, '12:00');
+    }
+  });
+
+  test('расхождение банка не создаёт корректировку и не меняет существующие данные', () => {
+    const { state, id } = ledger();
+    const snapshot = structuredClone(state);
+    const p = preview([SHOP, CREDIT], state, id, { closing: '140,00' });
+    assert.equal(p.reconciliation.status, 'mismatch');
+    assert.equal(p.reconciliation.difference, -698n);
+    const r = applyMBankImport(state, p, new Map([[6, { categoryId: 'cat_exp_groceries' }]]));
+    assert.equal(r.importedCount, 2);
+    assert.equal(r.state.transactions.find((tx) => tx.type === 'expense').categoryId, 'cat_exp_groceries');
+    assert.deepEqual(r.state.accounts, state.accounts);
+    assert.equal(validateState(r.state).valid, true);
+    assert.deepEqual(state, snapshot);
+  });
+
+  test('пересекающиеся периоды пропускают старые, но не новые и не схлопывают одинаковые операции', () => {
+    const { state, id } = ledger();
+    const first = applyMBankImport(state, preview([SHOP, SHOP], state, id));
+    assert.equal(first.importedCount, 2);
+    const overlap = preview([SHOP, SHOP, SHOP, CREDIT], first.state, id);
+    assert.deepEqual(overlap.items.map((item) => item.isDuplicate), [true, true, false, false]);
+    const second = applyMBankImport(first.state, overlap);
+    assert.equal(second.importedCount, 2);
+    assert.equal(second.skippedDuplicates, 2);
+    assert.equal(second.state.transactions.length, 4);
+    assert.equal(applyMBankImport(second.state, preview([SHOP, CREDIT], second.state, id)).importedCount, 0);
+  });
+
+  test('ручная запись без времени и с другим комментарием помечается, но решение остаётся за пользователем', () => {
+    const { state, id } = ledger();
+    const manual = createTransaction(state, {
+      type: 'expense', date: '2026-12-03', accountId: id, amount: 1700, categoryId: 'cat_exp_other', comment: 'Записано вручную',
+    }).state;
+    const p = preview([SHOP, SHOP], manual, id);
+    assert.deepEqual(p.items.map((item) => item.duplicateMatch?.kind), ['possible', undefined]);
+    assert.equal(applyMBankImport(manual, p).importedCount, 1);
+    assert.equal(applyMBankImport(manual, p, new Map([[6, { include: true }], [7, { include: false }]])).importedCount, 1);
+    assert.equal(manual.transactions.length, 1);
+  });
+
+  test('точное совпадение имеет приоритет над похожей строкой', () => {
+    const { state, id } = ledger();
+    const seeded = applyMBankImport(state, preview([SHOP], state, id)).state;
+    const other = [...SHOP];
+    other[1] = 'Другой магазин';
+    const p = preview([other, SHOP], seeded, id);
+    assert.deepEqual(p.items.map((item) => item.duplicateMatch?.kind), [undefined, 'exact']);
+  });
+
+  test('ошибки строк видны, отсутствие остатка не выдаётся за успешную сверку, валюта проверяется', () => {
+    const { state, id } = ledger();
+    const bad = preview([['не дата', 'Тест', 0, 17, 'Оплата'], SHOP], state, id);
+    assert.equal(bad.items.length, 2);
+    assert.equal(bad.items[0].valid, false);
+    assert.equal(bad.reconciliation.status, 'incomplete');
+    assert.equal(preview([SHOP], state, id, { opening: null }).reconciliation.status, 'missing');
+    assert.equal(preview([SHOP], state, id, { closing: 'ошибка' }).reconciliation.status, 'invalid');
+    assert.throws(() => preview([SHOP], state, id, { currency: 'USD' }), /отличается/);
+    assert.throws(() => parseMBankWorkbook(new Uint8Array([1, 2, 3]), XLSX), /не похож/);
+  });
+});
