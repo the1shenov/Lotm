@@ -1,7 +1,7 @@
 // Versioned Offline-First Service Worker (GitHub Pages subpath-safe).
 // Never touches localStorage; caches only static app shell assets relative to registration.scope.
 
-const CACHE_VERSION = 'pf-cache-v1.0.3';
+const CACHE_VERSION = 'pf-cache-v1.0.4';
 
 const PRECACHE_PATHS = [
   './',
@@ -21,11 +21,11 @@ const PRECACHE_PATHS = [
   './vendor/xlsx.full.min.js',
   './js/ui.js',
   './js/app.js',
-  './icons/favicon.svg',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png',
+  './icons/ledger-v2-favicon.svg',
+  './icons/ledger-v2-icon-192.png',
+  './icons/ledger-v2-icon-512.png',
+  './icons/ledger-v2-icon-maskable-512.png',
+  './icons/ledger-v2-apple-touch-icon.png',
 ];
 
 function resolveScopeUrls() {
