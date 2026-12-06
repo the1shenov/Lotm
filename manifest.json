@@ -1,7 +1,7 @@
 {
-  "name": "Personal Finance — Личные финансы",
-  "short_name": "Финансы",
-  "description": "Автономное mobile-first PWA-приложение для учёта доходов, расходов, бюджетов и финансовой аналитики.",
+  "name": "Ledger",
+  "short_name": "Ledger",
+  "description": "Ledger — автономное mobile-first PWA-приложение для учёта доходов, расходов, бюджетов и финансовой аналитики.",
   "lang": "ru",
   "dir": "ltr",
   "start_url": "./",
