@@ -689,11 +689,36 @@ export function createDemoState(todayYMD = getTodayLocalYMD()) {
   return base;
 }
 
+// All browser reads that may recover data and all writes share this lock.
+export function createStorageSession(store, locks) {
+  let snapshot;
+  function readSnapshot() {
+    const demo = isDemoMode(store);
+    const raw = demo ? store.getItem(DEMO_STORAGE_KEY)
+      : store.getItem(STORAGE_KEY) ?? store.getItem(LEGACY_STORAGE_KEY_V1);
+    return { demo, raw };
+  }
+  async function run(operation, initial = false) {
+    if (!locks) throw new Error('Для безопасной записи откройте приложение в браузере с Web Locks через HTTPS или localhost.');
+    const expected = snapshot;
+    return locks.request(STORAGE_KEY, () => {
+      const current = readSnapshot();
+      if (!initial && (expected !== snapshot || current.demo !== expected.demo || current.raw !== expected.raw)) {
+        throw new Error('Данные изменились. Обновите страницу и повторите действие.');
+      }
+      const result = operation(store);
+      snapshot = readSnapshot();
+      return result;
+    });
+  }
+  return { load: () => run(loadState, true), write: (operation) => run(operation) };
+}
+
 export function enableDemoMode(storage) {
   const store = resolveStorage(storage);
   const demoState = createDemoState();
-  store.setItem(DEMO_FLAG_KEY, '1');
   const res = saveState(demoState, store, { forceDemo: true });
+  if (res.ok) store.setItem(DEMO_FLAG_KEY, '1');
   return { ...res, state: demoState };
 }
 

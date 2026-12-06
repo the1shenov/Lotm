@@ -24,8 +24,7 @@ import {
   disableDemoMode,
   enableDemoMode,
   getStorageUsageInfo,
-  isDemoMode,
-  loadState,
+  createStorageSession,
   resetPersonalData,
   saveState,
 } from './storage.js';
@@ -117,6 +116,16 @@ const sheetManager = new BottomSheetManager(sheetRoot);
 const toastManager = new ToastManager(toastRoot);
 const undoBuffer = createUndoBuffer();
 
+const storageSession = createStorageSession(localStorage, navigator.locks);
+async function writeProfile(operation) {
+  try {
+    return await storageSession.write(operation);
+  } catch (error) {
+    toastManager.show(error.message);
+    return null;
+  }
+}
+
 let state = null;
 let demoActive = false;
 let activeTab = 'home';
@@ -179,8 +188,9 @@ function applyThemeAndPrefs() {
   }
 }
 
-function commitState(nextState, { animateBalance = false } = {}) {
-  const res = saveState(nextState);
+async function commitState(nextState, { animateBalance = false } = {}) {
+  const res = await writeProfile((store) => saveState(nextState, store));
+  if (!res) return false;
   if (!res.ok) {
     openConfirmDialog(dialogRoot, {
       title: 'Ошибка сохранения',
@@ -197,7 +207,6 @@ function commitState(nextState, { animateBalance = false } = {}) {
     return false;
   }
   state = nextState;
-  demoActive = isDemoMode();
   applyThemeAndPrefs();
   renderAll({ animateBalance });
   return true;
@@ -249,8 +258,9 @@ function renderBanners() {
           type: 'button',
           className: 'banner-action',
           text: 'Выключить',
-          onClick: () => {
-            const restored = disableDemoMode();
+          onClick: async () => {
+            const restored = await writeProfile(disableDemoMode);
+            if (!restored) return;
             state = restored.state;
             demoActive = false;
             lastRenderedTotalBalance = null;
@@ -404,7 +414,7 @@ function renderOnboarding() {
     return b;
   });
 
-  const finishOnboarding = () => {
+  const finishOnboarding = async () => {
     errorBox.hidden = true;
     try {
       const initBalance = balanceInput.value.trim() === ''
@@ -432,7 +442,7 @@ function renderOnboarding() {
       }
 
       haptic(12, next.settings.animations);
-      commitState(next, { animateBalance: true });
+      if (!await commitState(next, { animateBalance: true })) return;
       toastManager.show('Профиль готов к работе');
     } catch (err) {
       errorBox.textContent = err.message;
@@ -503,8 +513,10 @@ function renderOnboarding() {
         type: 'button',
         className: 'btn-secondary',
         text: 'Включить демонстрационный режим',
-        onClick: () => {
-          const res = enableDemoMode();
+        onClick: async () => {
+          const res = await writeProfile(enableDemoMode);
+          if (!res) return;
+          if (!res.ok) { toastManager.show(res.message); return; }
           state = res.state;
           demoActive = true;
           lastRenderedTotalBalance = null;
@@ -1370,8 +1382,8 @@ function openProfileQuickSheet() {
           type: 'button',
           className: 'btn-primary',
           text: 'Сохранить',
-          onClick: () => {
-            updateSettings({ userName: nameInput.value.trim() });
+          onClick: async () => {
+            if (!await updateSettings({ userName: nameInput.value.trim() })) return;
             close();
             toastManager.show('Профиль обновлён');
           },
@@ -1677,7 +1689,7 @@ function openTransactionSheet({ defaultType = 'expense', editTxId = null, defaul
           type: 'button',
           className: 'btn-primary',
           text: editingTx ? 'Сохранить изменения' : 'Сохранить операцию',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const payload = {
@@ -1693,7 +1705,7 @@ function openTransactionSheet({ defaultType = 'expense', editTxId = null, defaul
               const res = editingTx
                 ? updateTransaction(state, editingTx.id, payload)
                 : createTransaction(state, payload);
-              if (commitState(res.state, { animateBalance: true })) {
+              if (await commitState(res.state, { animateBalance: true })) {
                 haptic(12, state.settings.animations);
                 close();
                 toastManager.show(editingTx ? 'Операция обновлена' : 'Операция сохранена');
@@ -1712,18 +1724,18 @@ function openTransactionSheet({ defaultType = 'expense', editTxId = null, defaul
             type: 'button',
             className: 'btn-danger',
             text: 'Удалить операцию',
-            onClick: () => {
+            onClick: async () => {
               const res = deleteTransactionWithUndo(state, editingTx.id, undoBuffer);
-              if (commitState(res.state, { animateBalance: true })) {
+              if (await commitState(res.state, { animateBalance: true })) {
                 haptic(14, state.settings.animations);
                 close();
                 toastManager.show('Операция удалена', {
                   actionLabel: 'Отменить',
                   durationMs: 6500,
-                  onAction: () => {
+                  onAction: async () => {
                     try {
                       const undoRes = undoLastDelete(state, undoBuffer);
-                      commitState(undoRes.state, { animateBalance: true });
+                      if (!await commitState(undoRes.state, { animateBalance: true })) return;
                       toastManager.show('Операция восстановлена');
                     } catch (err) {
                       toastManager.show(err.message);
@@ -1893,7 +1905,7 @@ function openAccountEditorSheet(accountId = null) {
           type: 'button',
           className: 'btn-primary',
           text: existing ? 'Сохранить счёт' : 'Создать счёт',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const preset = ACCOUNT_PRESETS.find((p) => p.type === selectedType) || ACCOUNT_PRESETS[4];
@@ -1912,7 +1924,7 @@ function openAccountEditorSheet(accountId = null) {
                     icon: preset.icon,
                     color: selectedColor,
                   });
-              if (commitState(res.state, { animateBalance: true })) {
+              if (await commitState(res.state, { animateBalance: true })) {
                 close();
                 toastManager.show(existing ? 'Счёт обновлён' : 'Счёт создан');
               }
@@ -1953,10 +1965,10 @@ function openAccountDeleteResolutionSheet(accountId) {
       message: 'По этому счёту нет операций, его можно удалить безвозвратно.',
       confirmLabel: 'Удалить',
       danger: true,
-    }).then((ok) => {
+    }).then(async (ok) => {
       if (!ok) return;
       const res = deleteOrResolveAccount(state, accountId, { mode: 'delete' });
-      commitState(res.state, { animateBalance: true });
+      if (!await commitState(res.state, { animateBalance: true })) return;
       toastManager.show('Счёт удалён');
     });
     return;
@@ -1995,9 +2007,9 @@ function openAccountDeleteResolutionSheet(accountId) {
             type: 'button',
             className: 'btn-secondary',
             text: 'Отправить в архив',
-            onClick: () => {
+            onClick: async () => {
               const res = deleteOrResolveAccount(state, accountId, { mode: 'archive' });
-              if (commitState(res.state, { animateBalance: true })) {
+              if (await commitState(res.state, { animateBalance: true })) {
                 close();
                 toastManager.show('Счёт перемещён в архив');
               }
@@ -2018,12 +2030,12 @@ function openAccountDeleteResolutionSheet(accountId) {
               type: 'button',
               className: 'btn-danger',
               text: 'Перенести и удалить счёт',
-              onClick: () => {
+              onClick: async () => {
                 const res = deleteOrResolveAccount(state, accountId, {
                   mode: 'transfer',
                   targetAccountId: selectedTargetId,
                 });
-                if (commitState(res.state, { animateBalance: true })) {
+                if (await commitState(res.state, { animateBalance: true })) {
                   close();
                   toastManager.show('Операции перенесены, счёт удалён');
                 }
@@ -2142,13 +2154,13 @@ function openCategoryEditorSheet({ editCatId = null, defaultType = 'expense', on
           type: 'button',
           className: 'btn-primary',
           text: existing ? 'Сохранить' : 'Создать категорию',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const res = existing
                 ? updateCategory(state, existing.id, { name: nameInput.value, icon: selectedIcon, color: selectedColor })
                 : createCustomCategory(state, { name: nameInput.value, type: catType, icon: selectedIcon, color: selectedColor });
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show(existing ? 'Категория обновлена' : 'Категория создана');
                 if (onCreated && !existing) onCreated(res.category);
@@ -2166,9 +2178,9 @@ function openCategoryEditorSheet({ editCatId = null, defaultType = 'expense', on
             type: 'button',
             className: 'btn-danger',
             text: existing.archived ? 'Восстановить категорию' : 'Архивировать категорию',
-            onClick: () => {
+            onClick: async () => {
               const res = updateCategory(state, existing.id, { archived: !existing.archived });
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show(existing.archived ? 'Категория восстановлена' : 'Категория скрыта в архив');
               }
@@ -2735,11 +2747,11 @@ function renderPlanningView() {
                         title: `Подтвердить платёж «${item.title}»?`,
                         message: `Будет создана операция на сумму ${fmt(item.amount)} со счёта «${acc?.name || ''}», а дата следующего платежа сдвинется вперёд.`,
                         confirmLabel: 'Оплатить сейчас',
-                      }).then((ok) => {
+                      }).then(async (ok) => {
                         if (!ok) return;
                         try {
                           const res = confirmRecurringPayment(state, item.id, todayYMD);
-                          commitState(res.state, { animateBalance: true });
+                          if (!await commitState(res.state, { animateBalance: true })) return;
                           toastManager.show('Платёж подтверждён и записан в операции');
                         } catch (err) {
                           toastManager.show(err.message);
@@ -2821,7 +2833,7 @@ function openBudgetEditorSheet(ym) {
           type: 'button',
           className: 'btn-primary',
           text: 'Сохранить бюджет',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const catLimits = {};
@@ -2834,7 +2846,7 @@ function openBudgetEditorSheet(ym) {
                 overallLimit: overallInput.value.trim() || '0',
                 categoryLimits: catLimits,
               });
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show('Бюджет обновлён');
               }
@@ -2911,7 +2923,7 @@ function openGoalEditorSheet(goalId = null) {
           type: 'button',
           className: 'btn-primary',
           text: existing ? 'Сохранить цель' : 'Создать цель',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const payload = {
@@ -2923,7 +2935,7 @@ function openGoalEditorSheet(goalId = null) {
                 color: selectedColor,
               };
               const res = existing ? updateGoal(state, existing.id, payload) : createGoal(state, payload);
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show(existing ? 'Цель обновлена' : 'Цель создана');
               }
@@ -2940,9 +2952,9 @@ function openGoalEditorSheet(goalId = null) {
             type: 'button',
             className: 'btn-danger',
             text: 'Удалить цель',
-            onClick: () => {
+            onClick: async () => {
               const res = deleteGoal(state, existing.id);
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show('Цель удалена');
               }
@@ -2993,7 +3005,7 @@ function openGoalContributionSheet(goalId) {
           type: 'button',
           className: 'btn-primary',
           text: 'Пополнить цель',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const res = contributeToGoal(state, goal.id, {
@@ -3002,7 +3014,7 @@ function openGoalContributionSheet(goalId) {
                 date: dateInput.value,
                 comment: commentInput.value,
               });
-              if (commitState(res.state, { animateBalance: true })) {
+              if (await commitState(res.state, { animateBalance: true })) {
                 close();
                 toastManager.show('Цель пополнена');
               }
@@ -3122,7 +3134,7 @@ function openRecurringEditorSheet(recId = null) {
           type: 'button',
           className: 'btn-primary',
           text: existing ? 'Сохранить' : 'Добавить платёж',
-          onClick: () => {
+          onClick: async () => {
             errorBox.hidden = true;
             try {
               const payload = {
@@ -3137,7 +3149,7 @@ function openRecurringEditorSheet(recId = null) {
                 comment: commentInput.value,
               };
               const res = existing ? updateRecurring(state, existing.id, payload) : createRecurring(state, payload);
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show(existing ? 'Регулярный платёж обновлён' : 'Регулярный платёж добавлен');
               }
@@ -3154,9 +3166,9 @@ function openRecurringEditorSheet(recId = null) {
             type: 'button',
             className: 'btn-danger',
             text: 'Удалить',
-            onClick: () => {
+            onClick: async () => {
               const res = deleteRecurring(state, existing.id);
-              if (commitState(res.state)) {
+              if (await commitState(res.state)) {
                 close();
                 toastManager.show('Регулярный платёж удалён');
               }
@@ -3287,14 +3299,17 @@ function renderSettingsView() {
       'div',
       { className: 'row-between' },
       el('div', { className: 'stack-xs', style: { gap: '2px' } }, el('span', { style: { fontWeight: '600' }, text: 'Демонстрационный режим' }), el('span', { className: 'metric-sub', text: 'Отдельная песочница с примерами' })),
-      makeSwitch(demoActive, () => {
+      makeSwitch(demoActive, async () => {
         if (demoActive) {
-          const restored = disableDemoMode();
+          const restored = await writeProfile(disableDemoMode);
+          if (!restored) return;
           state = restored.state;
           demoActive = false;
           toastManager.show('Возвращены ваши личные данные');
         } else {
-          const res = enableDemoMode();
+          const res = await writeProfile(enableDemoMode);
+          if (!res) return;
+          if (!res.ok) { toastManager.show(res.message); return; }
           state = res.state;
           demoActive = true;
           toastManager.show('Демо-режим включён');
@@ -3330,9 +3345,9 @@ function renderSettingsView() {
               type: 'button',
               className: 'btn-secondary',
               text: 'Восстановить',
-              onClick: () => {
+              onClick: async () => {
                 const res = updateAccount(state, acc.id, { archived: false });
-                commitState(res.state, { animateBalance: true });
+                if (!await commitState(res.state, { animateBalance: true })) return;
                 toastManager.show('Счёт восстановлен из архива');
               },
             })
@@ -3482,9 +3497,11 @@ function renderSettingsView() {
           extraActions: [
             { label: 'Сначала скачать резервную копию', onClick: () => downloadJSONBackup() },
           ],
-        }).then((confirmed) => {
+        }).then(async (confirmed) => {
           if (!confirmed) return;
-          state = resetPersonalData();
+          const reset = await writeProfile(resetPersonalData);
+          if (!reset) return;
+          state = reset;
           demoActive = false;
           lastRenderedTotalBalance = null;
           applyThemeAndPrefs();
@@ -3632,8 +3649,8 @@ function openBackupRestorePreviewSheet(jsonText) {
           type: 'button',
           className: 'btn-primary',
           text: 'Подтвердить восстановление',
-          onClick: () => {
-            if (commitState(migratedState, { animateBalance: true })) {
+          onClick: async () => {
+            if (await commitState(migratedState, { animateBalance: true })) {
               close();
               toastManager.show('Данные успешно восстановлены из резервной копии');
             }
@@ -3661,7 +3678,10 @@ function openCSVImportSheet(rawText) {
   const guess = guessCSVColumnMapping(parsed.headers);
   const mapping = {
     dateCol: guess.dateCol,
-    amountCol: guess.amountCol >= 0 ? guess.amountCol : (guess.debitCol >= 0 ? -1 : 1),
+    headers: parsed.headers,
+    currencyCol: guess.currencyCol,
+    timeCol: guess.timeCol,
+    amountCol: guess.amountCol >= 0 ? guess.amountCol : (guess.debitCol >= 0 || guess.creditCol >= 0 ? -1 : 1),
     debitCol: guess.debitCol,
     creditCol: guess.creditCol,
     typeCol: guess.typeCol,
@@ -3693,6 +3713,7 @@ function openCSVImportSheet(rawText) {
   }
 
   function refreshPreview() {
+    currentPreview = null;
     clearNode(previewSlot);
     errorBox.hidden = true;
     try {
@@ -3759,6 +3780,7 @@ function openCSVImportSheet(rawText) {
         onChange: (e) => {
           hasHeader = e.target.checked;
           parsed = parseCSVText(rawText, { hasHeader });
+          mapping.headers = parsed.headers;
           refreshPreview();
         },
       });
@@ -3777,7 +3799,7 @@ function openCSVImportSheet(rawText) {
           'div',
           { className: 'filter-grid-2' },
           el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Дата' }), makeColSelect(mapping.dateCol, false, (v) => { mapping.dateCol = v; })),
-          el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Сумма (единая)' }), makeColSelect(mapping.amountCol, true, (v) => { mapping.amountCol = v; })),
+          el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Сумма (плюс — доход, минус — расход)' }), makeColSelect(mapping.amountCol, true, (v) => { mapping.amountCol = v; })),
         ),
       );
       body.appendChild(
@@ -3815,10 +3837,10 @@ function openCSVImportSheet(rawText) {
           type: 'button',
           className: 'btn-primary',
           text: 'Импортировать операции',
-          onClick: () => {
+          onClick: async () => {
             if (!currentPreview) return;
             const res = applyBankCSVImport(state, currentPreview.items, { skipDuplicates });
-            if (commitState(res.state, { animateBalance: true })) {
+            if (await commitState(res.state, { animateBalance: true })) {
               close();
               toastManager.show(`Импортировано: ${res.importedCount} · пропущено дубл.: ${res.skippedDuplicates}`);
             }
@@ -3888,11 +3910,11 @@ function initNavigation() {
   });
 }
 
-function boot() {
+async function boot() {
+  const loaded = await storageSession.load();
   initKeyboardViewportSync();
   initNavigation();
 
-  const loaded = loadState();
   state = loaded.state;
   demoActive = loaded.isDemo;
 
@@ -3910,4 +3932,4 @@ function boot() {
   }
 }
 
-boot();
+boot().catch((error) => { views.home.textContent = error.message; });

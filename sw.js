@@ -1,7 +1,7 @@
 // Versioned Offline-First Service Worker (GitHub Pages subpath-safe).
 // Never touches localStorage; caches only static app shell assets relative to registration.scope.
 
-const CACHE_VERSION = 'pf-cache-v1.0.0';
+const CACHE_VERSION = 'pf-cache-v1.0.1';
 
 const PRECACHE_PATHS = [
   './',
