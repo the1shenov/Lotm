@@ -1,3 +1,11 @@
 .superpowers/
 .DS_Store
 Thumbs.db
+
+node_modules/
+android-web/
+*.apk
+*.aab
+*.p12
+*.jks
+*.keystore

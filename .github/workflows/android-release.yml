@@ -1,0 +1,63 @@
+name: Ledger Android release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ledger-android-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK components
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0'
+      - name: Verify web logic and bundle local assets
+        run: |
+          npm ci --no-audit --no-fund
+          TZ=Asia/Bishkek npm test
+          npm run android:sync
+      - name: Compile and test Android release
+        working-directory: android
+        run: |
+          export LEDGER_VERSION_CODE="$((GITHUB_RUN_NUMBER + 1))"
+          export LEDGER_VERSION_NAME="1.0.$GITHUB_RUN_NUMBER"
+          ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+      - name: Sign, verify and check network permissions
+        env:
+          LEDGER_KEYSTORE_B64: ${{ secrets.LEDGER_KEYSTORE_B64 }}
+          LEDGER_KEYSTORE_PASSWORD: ${{ secrets.LEDGER_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LEDGER_KEYSTORE_B64:-}" ] || [ -z "${LEDGER_KEYSTORE_PASSWORD:-}" ]; then
+            echo "Set the existing Ledger signing secrets before shipping an update." >&2
+            exit 1
+          fi
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s' "$LEDGER_KEYSTORE_B64" | base64 --decode > "$keydir/ledger.p12"
+          printf '%s\n' "$LEDGER_KEYSTORE_PASSWORD" > "$keydir/password"
+          unset LEDGER_KEYSTORE_B64 LEDGER_KEYSTORE_PASSWORD
+          LEDGER_KEYSTORE="$keydir/ledger.p12" LEDGER_PASSWORD_FILE="$keydir/password" \
+            bash scripts/sign-android.sh android/app/build/outputs/apk/release/app-release-unsigned.apk output/Ledger.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Ledger
+          path: output/Ledger.apk
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Ledger</string>
+    <string name="title_activity_main">Ledger</string>
+    <string name="package_name">kg.ledger.personal</string>
+    <string name="custom_url_scheme">kg.ledger.personal</string>
+</resources>

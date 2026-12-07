@@ -1,0 +1,8 @@
+{
+  "name":"ledger-android",
+  "version":"1.0.0",
+  "private":true,
+  "scripts":{"test":"node tests/run.js","android:sync":"node scripts/prepare-android.mjs && cap sync android"},
+  "dependencies":{"@capacitor/android":"7.6.11","@capacitor/core":"7.6.11"},
+  "devDependencies":{"@capacitor/cli":"7.6.11"}
+}
