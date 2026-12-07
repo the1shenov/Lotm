@@ -87,6 +87,7 @@ import {
   previewMBankImport,
 } from './import-export.js';
 import { MBANK_MAX_BYTES } from './mbank-workbook.js';
+import { createAndroidStorage, getAndroidBridge, androidStoreLimitBytes } from './android.js';
 import {
   BottomSheetManager,
   PICKABLE_CATEGORY_ICONS,
@@ -119,7 +120,8 @@ const sheetManager = new BottomSheetManager(sheetRoot);
 const toastManager = new ToastManager(toastRoot);
 const undoBuffer = createUndoBuffer();
 
-const storageSession = createStorageSession(localStorage, navigator.locks);
+let android = null;
+let storageSession;
 async function writeProfile(operation) {
   try {
     return await storageSession.write(operation);
@@ -226,7 +228,13 @@ function updateSettings(patch) {
   return commitState(next);
 }
 
-function triggerDownload(filename, content, mimeType) {
+async function triggerDownload(filename, content, mimeType) {
+  if (android) {
+    const result = await android.saveDocument({
+      filename, text: content, mimeType: mimeType.split(';')[0],
+    });
+    return result?.saved === true;
+  }
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = el('a', { href: url, download: filename, style: { display: 'none' } });
@@ -234,15 +242,17 @@ function triggerDownload(filename, content, mimeType) {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return true;
 }
 
-function downloadJSONBackup() {
+async function downloadJSONBackup() {
   try {
     const payload = createBackupPayload(state);
     const json = JSON.stringify(payload, null, 2);
     const dateTag = getTodayLocalYMD();
-    triggerDownload(`personal-finance-backup-${dateTag}.json`, json, 'application/json;charset=utf-8');
-    toastManager.show('Резервная копия сохранена');
+    if (await triggerDownload(`personal-finance-backup-${dateTag}.json`, json, 'application/json;charset=utf-8')) {
+      toastManager.show('Резервная копия сохранена');
+    }
   } catch (err) {
     toastManager.show(err.message);
   }
@@ -3392,9 +3402,10 @@ function renderSettingsView() {
   }
 
   // 4. Data Management, Backup, CSV, PWA Install, Reset
-  const usage = getStorageUsageInfo();
+  const usage = getStorageUsageInfo(android ? storageSession.getStore() : undefined);
+  if (android) usage.percentUsed = Math.min(100, Math.round(100 * usage.usedBytes / androidStoreLimitBytes));
   const usedKB = Math.max(1, Math.round(usage.usedBytes / 1024));
-  const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+  const isStandalone = Boolean(android) || window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 
   const jsonFileInput = el('input', {
     type: 'file',
@@ -3462,7 +3473,7 @@ function renderSettingsView() {
     el(
       'div',
       { className: 'row-between' },
-      el('span', { className: 'metric-label', text: 'Занято в localStorage' }),
+      el('span', { className: 'metric-label', text: android ? 'Локальное хранилище Android' : 'Занято в localStorage' }),
       el('span', { className: 'money', style: { fontSize: '13px', fontWeight: '700' }, text: `${usedKB} КБ (${usage.percentUsed}%) · ключей: ${usage.itemCount}` }),
     ),
     el('div', { className: 'progress-track' }, el('div', { className: 'progress-fill', style: { width: `${Math.max(2, usage.percentUsed)}%` } })),
@@ -3597,7 +3608,7 @@ function openCSVExportSheet() {
           type: 'button',
           className: 'btn-primary',
           text: 'Скачать CSV',
-          onClick: () => {
+          onClick: async () => {
             let startDate = '';
             let endDate = '';
             if (scope === 'month') {
@@ -3608,9 +3619,14 @@ function openCSVExportSheet() {
               endDate = endInput.value;
             }
             const csv = exportTransactionsToCSV(state, { startDate, endDate });
-            triggerDownload(`personal-finance-${getTodayLocalYMD()}.csv`, csv, 'text/csv;charset=utf-8');
-            close();
-            toastManager.show('CSV файл сформирован');
+            try {
+              if (await triggerDownload(`personal-finance-${getTodayLocalYMD()}.csv`, csv, 'text/csv;charset=utf-8')) {
+                close();
+                toastManager.show('CSV файл сформирован');
+              }
+            } catch (error) {
+              toastManager.show(error.message);
+            }
           },
         }),
       );
@@ -4101,7 +4117,23 @@ function initNavigation() {
   });
 }
 
+function initAndroidBack() {
+  window.addEventListener('ledgerAndroidBack', () => {
+    if (!dialogRoot.hidden) {
+      dialogRoot.querySelector('.sheet-backdrop')?.click();
+    } else if (!sheetRoot.hidden) {
+      sheetManager.close();
+    } else if (activeTab !== 'home') {
+      setActiveTab('home');
+    } else {
+      void android.minimize();
+    }
+  });
+}
+
 async function boot() {
+  android = getAndroidBridge();
+  storageSession = android ? createAndroidStorage(android) : createStorageSession(localStorage, navigator.locks);
   const loaded = await storageSession.load();
   initKeyboardViewportSync();
   initNavigation();
@@ -4111,7 +4143,8 @@ async function boot() {
 
   applyThemeAndPrefs();
   renderAll();
-  setupPWAAndServiceWorker();
+  if (android) initAndroidBack();
+  else setupPWAAndServiceWorker();
 
   if (loaded.recoveryNotice) {
     openConfirmDialog(dialogRoot, {
