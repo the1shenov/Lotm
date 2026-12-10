@@ -15,7 +15,6 @@ import {
   parseAmountToTyiyn,
   safeAdd,
   safeSub,
-  safeSum,
 } from './finance.js';
 import { createTransaction } from './transactions.js';
 
