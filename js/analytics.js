@@ -18,9 +18,11 @@ import {
   getTodayLocalYMD,
   getWeekdayIndex,
   parseLocalDate,
+  safeAdd,
+  safeSub,
+  safeSum,
   shiftMonth,
 } from './finance.js';
-import { safeAdd, safeSub, safeSum } from './finance.js';
 
 function computeSummaryForBounds(transactions, categoriesMap, bounds) {
   let totalIncome = 0;

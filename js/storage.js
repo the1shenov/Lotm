@@ -3,7 +3,6 @@
 
 import {
   addDaysLocal,
-  getCurrentLocalYM,
   getTodayLocalYMD,
   isValidLocalDate,
   isValidYearMonth,
