@@ -1,3 +1,20 @@
+# Private exports downloaded from Ledger
+personal-finance-backup-*.json
+personal-finance-????-??-??.csv
+
+# Local configuration and logs
+.env
+.env.local
+*.log
+
 .superpowers/
 .DS_Store
 Thumbs.db
+
+node_modules/
+android-web/
+*.apk
+*.aab
+*.p12
+*.jks
+*.keystore
