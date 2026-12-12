@@ -10,11 +10,11 @@ const HEADER = ['Дата', 'Получатель/Плательщик', 'Деб
 const SHOP = ['03.12.2026 09:10', 'Тестовый магазин', '17,00', '0,00', 'QR'];
 const CREDIT = ['03.12.2026 12:20', 'Тестовый плательщик', 0, '50,02', 'Пополнение'];
 
-function book(operations, { format = 'xlsx', opening = '100,00', closing = '133,02', currency = 'KGS', date1904 = false } = {}) {
+function book(operations, { format = 'xlsx', opening = '100,00', closing = '133,02', currency = 'KGS', currencyRow, date1904 = false } = {}) {
   const workbook = XLSX.utils.book_new();
   workbook.Workbook = { WBProps: { date1904 } };
   const rows = [
-    [], ['Синтетическая выписка'], [], [`Валюта: ${currency}`], HEADER,
+    [], ['Синтетическая выписка'], [], currencyRow ?? [`Валюта: ${currency}`], HEADER,
     ...operations, [],
     ['Средства на начало периода:', null, opening],
     ['Списания за период:', null, '17,00'],
@@ -36,6 +36,19 @@ function preview(rows, state, id, options) {
 
 suite('Импорт MBank', () => {
   for (const format of ['biff8', 'xlsx']) {
+    test(`проверяет валюту в соседних ячейках и конфликтующие метки ${format}`, () => {
+      const { state, id } = ledger();
+      const options = { format, currencyRow: ['Валюта', 'USD'] };
+      assert.throws(() => preview([SHOP], state, id, options), /отличается/);
+      options.currencyRow = ['Валюта: KGS', 'Currency:', null, 'USD'];
+      assert.throws(() => preview([SHOP], state, id, options), /отличается/);
+      options.currencyRow = ['Валюта счёта:', null, 'KGS'];
+      const valid = preview([SHOP], state, id, options);
+      assert.equal(valid.requiresCurrencyConfirmation, false);
+      assert.equal(applyMBankImport(state, valid).importedCount, 1);
+      assert.throws(() => preview([SHOP], state, id, { ...options, opening: '100 USD' }), /отличается/);
+    });
+
     test(`читает реальные двоичные форматы ${format}, строки и остатки, без угадывания категории`, () => {
       const { state, id } = ledger();
       const p = preview([SHOP, CREDIT], state, id, { format });
@@ -52,6 +65,15 @@ suite('Импорт MBank', () => {
       assert.equal(p.reconciliation.calculated, 13302n);
     });
   }
+
+  test('без указания валюты требуется явное подтверждение валюты профиля', () => {
+    const { state, id } = ledger();
+    const p = preview([SHOP], state, id, { currencyRow: [] });
+    assert.equal(p.requiresCurrencyConfirmation, true);
+    assert.throws(() => applyMBankImport(state, p), /валюту/);
+    assert.throws(() => applyMBankImport(state, p, new Map(), { confirmedCurrency: 'USD' }), /валюту/);
+    assert.equal(applyMBankImport(state, p, new Map(), { confirmedCurrency: 'KGS' }).importedCount, 1);
+  });
 
   test('числовая дата Excel распознаётся в системах 1900 и 1904', () => {
     const { state, id } = ledger();

@@ -23,6 +23,7 @@ import {
   ACCOUNT_PRESETS,
   disableDemoMode,
   enableDemoMode,
+  getRecoveryArchive,
   getStorageUsageInfo,
   createStorageSession,
   resetPersonalData,
@@ -76,6 +77,7 @@ import {
   renderMonthlyComparisonChart,
 } from './charts.js';
 import {
+  MERGED_TRANSFERS_BACKUP_VERSION,
   applyBankCSVImport,
   applyMBankImport,
   createBackupPayload,
@@ -120,9 +122,9 @@ const toastManager = new ToastManager(toastRoot);
 const undoBuffer = createUndoBuffer();
 
 const storageSession = createStorageSession(localStorage, navigator.locks);
-async function writeProfile(operation) {
+async function writeProfile(operation, options) {
   try {
-    return await storageSession.write(operation);
+    return await storageSession.write(operation, options);
   } catch (error) {
     toastManager.show(error.message);
     return null;
@@ -191,8 +193,12 @@ function applyThemeAndPrefs() {
   }
 }
 
-async function commitState(nextState, { animateBalance = false } = {}) {
-  const res = await writeProfile((store) => saveState(nextState, store));
+async function commitState(nextState, { animateBalance = false, expectedRevision, verifiedCopy } = {}) {
+  const res = await writeProfile(store => saveState(nextState, store), { expectedRevision, verifiedCopy });
+  return finishCommit(res, nextState, animateBalance);
+}
+
+function finishCommit(res, nextState, animateBalance) {
   if (!res) return false;
   if (!res.ok) {
     openConfirmDialog(dialogRoot, {
@@ -242,10 +248,40 @@ function downloadJSONBackup() {
     const json = JSON.stringify(payload, null, 2);
     const dateTag = getTodayLocalYMD();
     triggerDownload(`personal-finance-backup-${dateTag}.json`, json, 'application/json;charset=utf-8');
-    toastManager.show('Резервная копия сохранена');
+    toastManager.show(payload.schemaVersion === MERGED_TRANSFERS_BACKUP_VERSION
+      ? 'Скачивание начато. Для восстановления истории объединённых счетов нужен Ledger с поддержкой v3.'
+      : 'Скачивание резервной копии начато');
   } catch (err) {
     toastManager.show(err.message);
   }
+}
+
+function downloadRawAction(raw) {
+  return {
+    label: 'Скачать исходные данные',
+    onClick: () => triggerDownload('personal-finance-backup-raw.json', raw, 'application/json'),
+  };
+}
+
+function showRecoveryNotice(loaded) {
+  if (!loaded.recoveryNotice) return;
+  openConfirmDialog(dialogRoot, {
+    title: 'Восстановление хранилища',
+    message: loaded.recoveryNotice,
+    confirmLabel: 'Понятно',
+    cancelLabel: '',
+    extraActions: loaded.recoveryRaw === undefined ? [] : [downloadRawAction(loaded.recoveryRaw)],
+  });
+}
+
+function exitDemo(restored) {
+  state = restored.state;
+  demoActive = false;
+  lastRenderedTotalBalance = null;
+  applyThemeAndPrefs();
+  renderAll({ recovery: restored });
+  showRecoveryNotice(restored);
+  if (!restored.recoveryNotice) toastManager.show('Демо-режим выключен');
 }
 
 function renderBanners() {
@@ -264,12 +300,7 @@ function renderBanners() {
           onClick: async () => {
             const restored = await writeProfile(disableDemoMode);
             if (!restored) return;
-            state = restored.state;
-            demoActive = false;
-            lastRenderedTotalBalance = null;
-            applyThemeAndPrefs();
-            renderAll();
-            toastManager.show('Демо-режим выключен');
+            exitDemo(restored);
           },
         }),
       ),
@@ -331,10 +362,10 @@ function renderActiveTab({ animateBalance = false } = {}) {
   else if (activeTab === 'settings') renderSettingsView();
 }
 
-function renderAll({ animateBalance = false } = {}) {
+function renderAll({ animateBalance = false, recovery } = {}) {
   renderBanners();
   if (!state.onboardingCompleted) {
-    renderOnboarding();
+    renderOnboarding(recovery);
     return;
   }
   onboardingRoot.hidden = true;
@@ -345,7 +376,7 @@ function renderAll({ animateBalance = false } = {}) {
 // ============================================================================
 // ONBOARDING
 // ============================================================================
-function renderOnboarding() {
+function renderOnboarding(recovery) {
   onboardingRoot.hidden = false;
   clearNode(onboardingRoot);
 
@@ -444,8 +475,22 @@ function renderOnboarding() {
         }));
       }
 
+      const expectedRevision = storageSession.revision;
+      let verifiedCopy;
+      if (recovery?.recoveryBackedUp === false) {
+        const confirmed = await openConfirmDialog(dialogRoot, {
+          title: 'Заменить повреждённый профиль?',
+          message: 'Аварийная копия не создана. Скачайте исходные данные, прежде чем начать заново.',
+          extraActions: [downloadRawAction(recovery.recoveryRaw)],
+          requiredCopy: recovery.recoveryRaw,
+          confirmLabel: 'Начать заново',
+          danger: true,
+        });
+        if (!confirmed) return;
+        verifiedCopy = recovery.recoveryRaw;
+      }
       haptic(12, next.settings.animations);
-      if (!await commitState(next, { animateBalance: true })) return;
+      if (!await commitState(next, { animateBalance: true, expectedRevision, verifiedCopy })) return;
       toastManager.show('Профиль готов к работе');
     } catch (err) {
       errorBox.textContent = err.message;
@@ -795,7 +840,7 @@ function renderHomeView({ animateBalance = false } = {}) {
   );
 
   // 4 Secondary Metric Cards
-  const savingsRateText = savingsRateBps !== null ? formatBasisPoints(savingsRateBps) : 'Нет данных';
+  const savingsRateText = totalIncome ? formatBasisPoints(savingsRateBps) : 'Нет данных';
   const metricsGrid = el(
     'section',
     { className: 'metrics-grid', 'aria-label': 'Показатели месяца' },
@@ -828,7 +873,7 @@ function renderHomeView({ animateBalance = false } = {}) {
         className: `metric-value money ${savingsRateBps !== null && savingsRateBps > 0 ? 'text-income' : savingsRateBps !== null && savingsRateBps < 0 ? 'text-expense' : 'text-muted'}`,
         text: savingsRateText,
       }),
-      el('div', { className: 'metric-sub', text: savingsRateBps === null ? 'Появится после дохода' : 'Доля от доходов' }),
+      el('div', { className: 'metric-sub', text: !totalIncome ? 'Появится после дохода' : 'Доля от доходов' }),
     ),
   );
 
@@ -2027,7 +2072,7 @@ function openAccountDeleteResolutionSheet(accountId) {
             'div',
             { className: 'card stack-sm' },
             el('h3', { className: 'section-title', text: 'Перенести операции и удалить' }),
-            el('p', { className: 'metric-sub', text: 'Начальный остаток и все операции перейдут на выбранный счёт без изменения общего баланса.' }),
+            el('p', { className: 'metric-sub', text: 'Начальный остаток и операции перейдут на выбранный счёт. Переводы между этими счетами исчезнут из списка операций, а взносы на цели останутся в истории целей.' }),
             targetSel,
             el('button', {
               type: 'button',
@@ -2299,7 +2344,7 @@ function renderAnalyticsView() {
   }
 
   const fmtDelta = (bps, invertGood = false) => {
-    if (bps === null || bps === undefined) return { text: 'нет базы', cls: 'text-muted' };
+    if (bps === null || bps === undefined) return { text: '—', cls: 'text-muted' };
     const good = invertGood ? bps < 0 : bps > 0;
     const bad = invertGood ? bps > 0 : bps < 0;
     return {
@@ -2352,8 +2397,8 @@ function renderAnalyticsView() {
     ),
     kpiCard(
       'Норма сбережений',
-      kpis.savingsRateBps !== null ? formatBasisPoints(kpis.savingsRateBps) : 'Нет данных',
-      kpis.savingsRateBps !== null ? 'от общих доходов' : 'Нужны доходы за период',
+      kpis.totalIncome ? formatBasisPoints(kpis.savingsRateBps) : 'Нет данных',
+      kpis.totalIncome ? 'от общих доходов' : 'Нужны доходы за период',
       kpis.savingsRateBps !== null && kpis.savingsRateBps >= 0 ? 'text-income' : kpis.savingsRateBps !== null ? 'text-expense' : '',
     ),
   );
@@ -2494,7 +2539,7 @@ function renderPlanningView() {
     }
 
     if (budget.overallLimit > 0) {
-      const pct = Math.min(100, Math.round((budget.usageBps || 0) / 100));
+      const pct = Math.min(100, Math.round((budget.usageBps ?? 10000) / 100));
       budgetCard.appendChild(
         el(
           'div',
@@ -2523,7 +2568,7 @@ function renderPlanningView() {
     if (catWithLimits.length > 0) {
       const catList = el('div', { className: 'stack-sm' });
       for (const c of catWithLimits) {
-        const pct = Math.min(100, Math.round((c.usageBps || 0) / 100));
+        const pct = Math.min(100, Math.round((c.usageBps ?? 10000) / 100));
         catList.appendChild(
           el(
             'div',
@@ -2615,7 +2660,7 @@ function renderPlanningView() {
               'div',
               { className: 'row-between', style: { fontSize: '12px', padding: '4px 0', borderTop: '1px solid var(--border-subtle)' } },
               el('span', { className: 'text-muted', text: `${formatHumanDateRU(h.date, { todayYMD })} · ${h.comment}` }),
-              el('span', { className: 'money text-income', text: fmt(h.amount, { showSign: true }) }),
+              el('span', { className: `money ${h.amount < 0 ? 'text-expense' : 'text-income'}`, text: fmt(h.amount, { showSign: true }) }),
             ),
           );
         }
@@ -2866,7 +2911,7 @@ function openBudgetEditorSheet(ym) {
 
 function openGoalEditorSheet(goalId = null) {
   const existing = goalId ? state.goals.find((g) => g.id === goalId) : null;
-  const savingsAccounts = state.accounts.filter((a) => !a.archived && a.type === 'savings');
+  const savingsAccounts = state.accounts.filter((a) => (!a.archived && a.type === 'savings') || a.id === existing?.linkedAccountId);
   let selectedColor = existing?.color || '#A69BFF';
 
   const nameInput = el('input', { type: 'text', className: 'field-input', placeholder: 'Например, Ноутбук', value: existing?.name || '', maxLength: 60 });
@@ -2877,7 +2922,7 @@ function openGoalEditorSheet(goalId = null) {
     'select',
     { className: 'field-select' },
     el('option', { value: '', text: 'Не привязывать к счёту', selected: !existing?.linkedAccountId }),
-    ...savingsAccounts.map((a) => el('option', { value: a.id, text: `Накопительный счёт: ${a.name}`, selected: existing?.linkedAccountId === a.id })),
+    ...savingsAccounts.map((a) => el('option', { value: a.id, text: a.name, selected: existing?.linkedAccountId === a.id })),
   );
   const errorBox = el('div', { className: 'inline-error', hidden: true });
 
@@ -3305,18 +3350,15 @@ function renderSettingsView() {
       makeSwitch(demoActive, async () => {
         if (demoActive) {
           const restored = await writeProfile(disableDemoMode);
-          if (!restored) return;
-          state = restored.state;
-          demoActive = false;
-          toastManager.show('Возвращены ваши личные данные');
-        } else {
-          const res = await writeProfile(enableDemoMode);
-          if (!res) return;
-          if (!res.ok) { toastManager.show(res.message); return; }
-          state = res.state;
-          demoActive = true;
-          toastManager.show('Демо-режим включён');
+          if (restored) exitDemo(restored);
+          return;
         }
+        const res = await writeProfile(enableDemoMode);
+        if (!res) return;
+        if (!res.ok) { toastManager.show(res.message); return; }
+        state = res.state;
+        demoActive = true;
+        toastManager.show('Демо-режим включён');
         lastRenderedTotalBalance = null;
         applyThemeAndPrefs();
         renderAll();
@@ -3493,27 +3535,39 @@ function renderSettingsView() {
     el('button', {
       type: 'button',
       className: 'btn-danger',
-      text: 'Сбросить все локальные данные',
+      text: demoActive ? 'Сбросить демонстрационные данные' : 'Сбросить все локальные данные',
       onClick: () => {
+        const demo = demoActive;
+        const archive = demo ? null : getRecoveryArchive();
+        const expectedRevision = storageSession.revision;
+        const actions = demo ? [] : [
+          { label: 'Сначала скачать резервную копию', onClick: downloadJSONBackup },
+        ];
+        if (archive !== null) {
+          actions.push({
+            label: 'Скачать аварийные копии',
+            onClick: () => triggerDownload('personal-finance-backup-recovery.json', archive, 'application/json'),
+          });
+        }
         openConfirmDialog(dialogRoot, {
-          title: 'Удалить все данные?',
-          message: 'Все счета, операции, бюджеты и цели будут полностью удалены из памяти браузера. Рекомендуем сначала скачать резервную копию.',
-          confirmLabel: 'Удалить всё',
+          title: demo ? 'Сбросить примеры?' : 'Удалить все данные?',
+          message: demo
+            ? 'Приложение заново создаст демонстрационные примеры. Личный профиль сохранится.'
+            : `Профиль «${state.settings.userName || 'Без имени'}» содержит ${state.transactions.length} операций. Все данные Ledger в этом браузере будут удалены. ${archive === null ? 'Сначала сохраните нужные данные.' : 'Скачайте архив аварийных копий и выберите его для проверки.'}`,
+          confirmLabel: demo ? 'Сбросить примеры' : 'Удалить всё',
           cancelLabel: 'Отмена',
           danger: true,
-          extraActions: [
-            { label: 'Сначала скачать резервную копию', onClick: () => downloadJSONBackup() },
-          ],
+          extraActions: actions,
+          requiredCopy: archive,
         }).then(async (confirmed) => {
-          if (!confirmed) return;
-          const reset = await writeProfile(resetPersonalData);
+          if (!confirmed || demo !== demoActive) return;
+          const reset = await writeProfile(store => resetPersonalData(store, archive), { expectedRevision });
           if (!reset) return;
           state = reset;
-          demoActive = false;
           lastRenderedTotalBalance = null;
           applyThemeAndPrefs();
           renderAll();
-          toastManager.show('Данные полностью сброшены');
+          toastManager.show(demo ? 'Примеры восстановлены' : 'Данные полностью сброшены');
         });
       },
     }),
@@ -3690,6 +3744,7 @@ async function readMBankFile(file) {
 
 function formatBankBalance(value) {
   if (value === null) return 'не указан';
+  if (state.settings.hideAmounts) return fmt(0);
   const sign = value < 0n ? '−' : '';
   const abs = value < 0n ? -value : value;
   const whole = new Intl.NumberFormat('ru-KG').format(abs / 100n);
@@ -3709,6 +3764,7 @@ function openMBankImportSheet(statement) {
   let accountId = '';
   let page = 0;
   let preview = null;
+  let previewRevision;
   let saving = false;
 
   function refresh() {
@@ -3720,6 +3776,7 @@ function openMBankImportSheet(statement) {
     if (!preview) {
       try {
         preview = previewMBankImport(statement, accountId, state);
+        previewRevision = storageSession.revision;
       } catch (err) {
         previewSlot.append(el('p', { className: 'inline-error', text: err.message }));
         return;
@@ -3727,6 +3784,10 @@ function openMBankImportSheet(statement) {
     }
 
     const { reconciliation: balance } = preview;
+    if (preview.requiresCurrencyConfirmation) {
+      previewSlot.append(el('strong', { className: 'text-warning',
+        text: `Валюта указана не для всех операций. Проверьте, что вся выписка в ${preview.currencyCode}.` }));
+    }
     const message = {
       matched: 'Банковские остатки сходятся.',
       invalid: 'Сверка недоступна: в файле некорректный банковский остаток.',
@@ -3823,20 +3884,38 @@ function openMBankImportSheet(statement) {
           saving = true;
           button.disabled = true;
           try {
-            const latest = previewMBankImport(statement, accountId, state);
-            if (latest.items.some((item, i) => item.isDuplicate !== preview.items[i].isDuplicate)) {
-              preview = latest;
-              decisions.clear();
-              refresh();
-              toastManager.show('История изменилась. Проверьте совпадения заново.');
-              return;
+            const reviewed = preview;
+            const expectedRevision = previewRevision;
+            const selected = structuredClone(decisions);
+            let confirmedCurrency;
+            if (reviewed.requiresCurrencyConfirmation) {
+              const confirmed = await openConfirmDialog(dialogRoot, {
+                title: 'Проверьте валюту выписки',
+                message: `Валюта определена не для всех строк. Все суммы будут записаны в ${reviewed.currencyCode} без конвертации.`,
+                confirmLabel: `Подтверждаю ${reviewed.currencyCode}`,
+              });
+              if (!confirmed) return;
+              confirmedCurrency = reviewed.currencyCode;
             }
-            const result = applyMBankImport(state, latest, decisions);
-            if (!result.importedCount) {
-              toastManager.show('Нет выбранных операций для импорта');
-              return;
-            }
-            if (await commitState(result.state, { animateBalance: true })) {
+            // Never hold the lock while waiting for the user. Recheck the reviewed
+            // profile and apply the import in the same synchronous write transaction.
+            let result;
+            const saved = await writeProfile((store) => {
+              if (!button.isConnected || reviewed !== preview) {
+                throw new Error('Выбор счёта изменился. Проверьте выписку заново.');
+              }
+              const latest = previewMBankImport(statement, accountId, state);
+              if (latest.items.some((item, i) => item.isDuplicate !== reviewed.items[i].isDuplicate)) {
+                preview = latest;
+                decisions.clear();
+                refresh();
+                throw new Error('История изменилась. Проверьте совпадения заново.');
+              }
+              result = applyMBankImport(state, latest, selected, { confirmedCurrency });
+              if (!result.importedCount) throw new Error('Нет выбранных операций для импорта');
+              return saveState(result.state, store);
+            }, { expectedRevision });
+            if (finishCommit(saved, result?.state, true)) {
               close();
               toastManager.show(`Импортировано: ${result.importedCount} · повторы пропущены: ${result.skippedDuplicates} · ошибок: ${result.skippedErrors}`);
             }
@@ -4074,9 +4153,13 @@ function setupPWAAndServiceWorker() {
       // Non-fatal if SW unavailable (e.g. non-secure non-localhost context)
     });
 
+    let controller = navigator.serviceWorker.controller;
     let refreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return;
+      const previous = controller;
+      controller = navigator.serviceWorker.controller;
+      // The first clients.claim() should not discard an onboarding draft.
+      if (!previous || !controller || previous === controller || refreshing) return;
       refreshing = true;
       window.location.reload();
     });
@@ -4110,17 +4193,10 @@ async function boot() {
   demoActive = loaded.isDemo;
 
   applyThemeAndPrefs();
-  renderAll();
+  renderAll({ recovery: loaded });
   setupPWAAndServiceWorker();
 
-  if (loaded.recoveryNotice) {
-    openConfirmDialog(dialogRoot, {
-      title: 'Восстановление хранилища',
-      message: loaded.recoveryNotice,
-      confirmLabel: 'Понятно',
-      cancelLabel: '',
-    });
-  }
+  showRecoveryNotice(loaded);
 }
 
 boot().catch((error) => { views.home.textContent = error.message; });

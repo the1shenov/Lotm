@@ -112,7 +112,7 @@ export function computeMonthlyBudgetStatus(state, ym, todayYMD = getTodayLocalYM
   const usageBps = overallLimit > 0 ? calcBasisPoints(totalSpent, overallLimit) : null;
   let status = 'unset';
   if (overallLimit > 0) {
-    if (usageBps > 10000) status = 'exceeded';
+    if (totalSpent > overallLimit) status = 'exceeded';
     else if (usageBps >= 8000) status = 'warning';
     else status = 'ok';
   }
@@ -132,7 +132,7 @@ export function computeMonthlyBudgetStatus(state, ym, todayYMD = getTodayLocalYM
     const catUsageBps = limit > 0 ? calcBasisPoints(spent, limit) : null;
     let catStatus = 'unset';
     if (limit > 0) {
-      if (catUsageBps > 10000) catStatus = 'exceeded';
+      if (spent > limit) catStatus = 'exceeded';
       else if (catUsageBps >= 8000) catStatus = 'warning';
       else catStatus = 'ok';
     }
@@ -385,6 +385,14 @@ export function computeGoalStatus(goal, state, todayYMD = getTodayLocalYMD()) {
   let contributionsSum = 0;
   const history = [];
 
+  for (const tx of goal.mergedTransfers || []) {
+    contributionsSum = safeAdd(contributionsSum, tx.amount);
+    history.push({
+      ...tx, isTransfer: true,
+      comment: tx.comment || (tx.amount > 0 ? 'Внутренний перевод' : 'Списание с цели'),
+    });
+  }
+
   if (goal.linkedAccountId) {
     for (const tx of state.transactions) {
       if (tx.goalId !== goal.id || tx.type !== 'transfer') continue;
@@ -426,7 +434,7 @@ export function computeGoalStatus(goal, state, todayYMD = getTodayLocalYMD()) {
   const savedRaw = safeAdd(goal.initialSaved, contributionsSum);
   const savedAmount = Math.max(0, savedRaw);
   const remainingAmount = savedAmount >= goal.targetAmount ? 0 : safeSub(goal.targetAmount, savedAmount);
-  const progressBps = Math.min(10000, calcBasisPoints(savedAmount, goal.targetAmount) ?? 0);
+  const progressBps = savedAmount >= goal.targetAmount ? 10000 : calcBasisPoints(savedAmount, goal.targetAmount);
 
   let requiredMonthlyContribution = null;
   let daysLeft = null;

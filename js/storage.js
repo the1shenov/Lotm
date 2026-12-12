@@ -14,6 +14,7 @@ export const STORAGE_KEY = 'pf_data_v2';
 export const LEGACY_STORAGE_KEY_V1 = 'pf_data_v1';
 export const DEMO_STORAGE_KEY = 'pf_demo_data';
 export const DEMO_FLAG_KEY = 'pf_demo_active';
+const RECOVERY_PREFIX = 'pf_corrupted_backup_';
 
 export const PRESET_CATEGORIES = [
   // 13 Expense categories
@@ -184,6 +185,7 @@ export function migrateState(raw) {
         name: String(g?.name || ''),
         targetAmount: g?.targetAmount,
         initialSaved: g?.initialSaved ?? 0,
+        ...(g?.mergedTransfers !== undefined ? { mergedTransfers: g.mergedTransfers } : {}),
         manualContributions: Array.isArray(g?.manualContributions)
           ? g.manualContributions.map((c) => ({
               id: String(c?.id || ''),
@@ -326,6 +328,12 @@ export function validateState(state) {
     if (goal.targetDate && !isValidLocalDate(goal.targetDate)) {
       errors.push(`Некорректная дата цели ${goal.id}: ${goal.targetDate}`);
     }
+    if (goal.mergedTransfers !== undefined && (!Array.isArray(goal.mergedTransfers) ||
+        goal.mergedTransfers.some((t) => !t?.id || typeof t.id !== 'string' ||
+          !isSafeInt(t.amount) || t.amount === 0 || !isValidLocalDate(t.date) ||
+          typeof t.comment !== 'string'))) {
+      errors.push(`Некорректная история переводов цели ${goal.id}`);
+    }
     if (!Array.isArray(goal.manualContributions)) {
       errors.push(`Некорректная история пополнений цели ${goal.id}`);
     } else {
@@ -451,13 +459,14 @@ export function isDemoMode(storage) {
 export function loadState(storage) {
   const store = resolveStorage(storage);
   const demo = isDemoMode(store);
-  const primaryKey = demo ? DEMO_STORAGE_KEY : STORAGE_KEY;
+  let primaryKey = demo ? DEMO_STORAGE_KEY : STORAGE_KEY;
   let rawText = store.getItem(primaryKey);
 
   // Migrate v1 key if present when v2 is empty
   if (!demo && rawText === null) {
     const legacyV1 = store.getItem(LEGACY_STORAGE_KEY_V1);
     if (legacyV1 !== null) {
+      primaryKey = LEGACY_STORAGE_KEY_V1;
       rawText = legacyV1;
     }
   }
@@ -473,6 +482,11 @@ export function loadState(storage) {
 
   try {
     const parsed = JSON.parse(rawText);
+    // Migration supplies defaults for legacy data. Never default away a broken v2 section.
+    if (parsed?.schemaVersion === SCHEMA_VERSION || (primaryKey === STORAGE_KEY && parsed?.schemaVersion == null)) {
+      const original = validateState(parsed);
+      if (!original.valid) throw new Error(original.errors[0]);
+    }
     const migrated = migrateState(parsed);
     const check = validateState(migrated);
     if (!check.valid) {
@@ -480,19 +494,36 @@ export function loadState(storage) {
     }
     return { state: migrated, recoveryNotice: null, isDemo: demo };
   } catch (err) {
-    const backupKey = `pf_corrupted_backup_${Date.now()}`;
+    let stamp = Date.now();
+    while (store.getItem(RECOVERY_PREFIX + stamp) !== null) stamp++;
+    const backupKey = RECOVERY_PREFIX + stamp;
+    let backedUp = false;
     try {
       store.setItem(backupKey, rawText);
-      store.removeItem(primaryKey);
+      backedUp = store.getItem(backupKey) === rawText;
+      if (backedUp) store.removeItem(primaryKey);
     } catch {
-      // Ignore secondary storage errors during corruption recovery
+      // Keep the original in place when there is no space for a copy.
     }
+    const notice = `Не удалось прочитать ${demo ? 'демонстрационные' : 'личные'} данные. ${err.message}. ` +
+      (backedUp ? `Исходные данные сохранены в ${backupKey}.` : 'Не удалось создать аварийную копию. Скачайте исходные данные перед продолжением.');
     if (demo) {
       store.removeItem(DEMO_FLAG_KEY);
+      // Load under the same lock, before the session takes its new personal snapshot.
+      const personal = loadState(store);
+      return { ...personal, recoveryNotice: [notice, personal.recoveryNotice].filter(Boolean).join(' ') };
+    }
+    // Never pair an empty profile with a snapshot of a still-readable v1 fallback.
+    if (backedUp && primaryKey === STORAGE_KEY && store.getItem(STORAGE_KEY) === null &&
+        store.getItem(LEGACY_STORAGE_KEY_V1) !== null) {
+      const legacy = loadState(store);
+      return { ...legacy, recoveryNotice: [notice, legacy.recoveryNotice || 'Открыт профиль предыдущей версии.'].join(' ') };
     }
     return {
       state: createDefaultState(),
-      recoveryNotice: `Локальные данные были повреждены и сохранены в резервный ключ (${backupKey}). Приложение запущено с чистым профилем. Причина: ${err.message}`,
+      recoveryNotice: notice,
+      recoveryRaw: rawText,
+      recoveryBackedUp: backedUp,
       isDemo: false,
     };
   }
@@ -691,26 +722,38 @@ export function createDemoState(todayYMD = getTodayLocalYMD()) {
 // All browser reads that may recover data and all writes share this lock.
 export function createStorageSession(store, locks) {
   let snapshot;
+  let revision = 0;
+  let unprotectedRaw;
   function readSnapshot() {
     const demo = isDemoMode(store);
     const raw = demo ? store.getItem(DEMO_STORAGE_KEY)
       : store.getItem(STORAGE_KEY) ?? store.getItem(LEGACY_STORAGE_KEY_V1);
     return { demo, raw };
   }
-  async function run(operation, initial = false) {
+  async function run(operation, initial = false, { expectedRevision = revision, verifiedCopy } = {}) {
     if (!locks) throw new Error('Для безопасной записи откройте приложение в браузере с Web Locks через HTTPS или localhost.');
-    const expected = snapshot;
     return locks.request(STORAGE_KEY, () => {
       const current = readSnapshot();
-      if (!initial && (expected !== snapshot || current.demo !== expected.demo || current.raw !== expected.raw)) {
+      if (!initial && (!snapshot || expectedRevision !== revision || current.demo !== snapshot.demo || current.raw !== snapshot.raw)) {
         throw new Error('Данные изменились. Обновите страницу и повторите действие.');
       }
+      if (!initial && unprotectedRaw !== undefined && verifiedCopy !== unprotectedRaw && operation !== enableDemoMode) {
+        throw new Error('Сначала сохраните и проверьте аварийную копию профиля.');
+      }
       const result = operation(store);
-      snapshot = readSnapshot();
+      if (result?.recoveryBackedUp === false) unprotectedRaw = result.recoveryRaw;
+      else if (result?.ok !== false) unprotectedRaw = undefined;
+      const latest = readSnapshot();
+      if (initial || latest.demo !== current.demo || latest.raw !== current.raw) revision++;
+      snapshot = latest;
       return result;
     });
   }
-  return { load: () => run(loadState, true), write: (operation) => run(operation) };
+  return {
+    get revision() { return revision; },
+    load: () => run(loadState, true),
+    write: (operation, options) => run(operation, false, options),
+  };
 }
 
 export function enableDemoMode(storage) {
@@ -727,8 +770,30 @@ export function disableDemoMode(storage) {
   return loadState(store);
 }
 
-export function resetPersonalData(storage) {
+export function getRecoveryKeys(storage) {
   const store = resolveStorage(storage);
+  return Array.from({ length: store.length }, (_, i) => store.key(i))
+    .filter((key) => key?.startsWith(RECOVERY_PREFIX));
+}
+
+export function getRecoveryArchive(storage) {
+  const store = resolveStorage(storage);
+  const keys = getRecoveryKeys(store).sort();
+  if (!keys.length) return null;
+  return JSON.stringify(Object.fromEntries(keys.map(key => [key, store.getItem(key)])));
+}
+
+export function resetPersonalData(storage, verifiedArchive = null) {
+  const store = resolveStorage(storage);
+  if (isDemoMode(store)) {
+    const reset = enableDemoMode(store);
+    if (!reset.ok) throw new Error(reset.message);
+    return reset.state;
+  }
+  if (getRecoveryArchive(store) !== verifiedArchive) {
+    throw new Error('Проверьте актуальную аварийную копию перед удалением данных.');
+  }
+  for (const key of getRecoveryKeys(store)) store.removeItem(key);
   store.removeItem(DEMO_FLAG_KEY);
   store.removeItem(DEMO_STORAGE_KEY);
   store.removeItem(STORAGE_KEY);

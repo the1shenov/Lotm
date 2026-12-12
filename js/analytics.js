@@ -108,6 +108,9 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
   const current = computeSummaryForBounds(state.transactions, categoriesMap, bounds);
   const previous = computeSummaryForBounds(state.transactions, categoriesMap, prevBounds);
 
+  const rateDelta = current.savingsRateBps !== null && previous.savingsRateBps !== null
+    ? current.savingsRateBps - previous.savingsRateBps
+    : null;
   const comparison = {
     prevLabel: prevBounds.label,
     incomeDeltaBps: calcPercentChange(current.totalIncome, previous.totalIncome),
@@ -116,10 +119,7 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
     avgDailyExpenseDeltaBps: calcPercentChange(current.avgDailyExpense, previous.avgDailyExpense),
     avgTxDeltaBps: calcPercentChange(current.avgTransactionAmount, previous.avgTransactionAmount),
     txCountDelta: current.transactionCount - previous.transactionCount,
-    savingsRateDeltaBps:
-      current.savingsRateBps !== null && previous.savingsRateBps !== null
-        ? safeSub(current.savingsRateBps, previous.savingsRateBps)
-        : null,
+    savingsRateDeltaBps: Number.isSafeInteger(rateDelta) ? rateDelta : null,
   };
 
   // 1. Category Donut Series & 5. Horizontal Category Bars Series

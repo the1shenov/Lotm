@@ -1,4 +1,5 @@
 import { suite, test, assert } from './harness.js';
+import { matchesRecoveryFile } from '../js/ui.js';
 import {
   SCHEMA_VERSION,
   STORAGE_KEY,
@@ -16,6 +17,7 @@ import {
   isDemoMode,
   resetPersonalData,
   getStorageUsageInfo,
+  getRecoveryArchive,
 } from '../js/storage.js';
 
 function createMemoryStorage({ throwOnSet = null } = {}) {
@@ -263,5 +265,145 @@ suite('Storage — concurrent browser sessions', () => {
     const store = createMemoryStorage({ throwOnSet: { name: 'QuotaExceededError' } });
     assert.equal(enableDemoMode(store).ok, false);
     assert.equal(isDemoMode(store), false);
+  });
+});
+
+suite('Storage — reset and recovery', () => {
+  test('reset in demo mode restores examples and preserves both personal keys', () => {
+    const store = createMemoryStorage();
+    saveState(createDefaultState(), store);
+    store.setItem('pf_data_v1', 'legacy');
+    const before = store.getItem(STORAGE_KEY);
+    const demo = enableDemoMode(store).state;
+    demo.transactions = [];
+    saveState(demo, store);
+    const reset = resetPersonalData(store);
+    assert.ok(reset.transactions.length > 0);
+    assert.equal(isDemoMode(store), true);
+    assert.deepEqual(loadState(store).state, reset);
+    assert.equal(store.getItem(STORAGE_KEY), before);
+    assert.equal(store.getItem('pf_data_v1'), 'legacy');
+  });
+
+  test('a corrupt demo loads the personal snapshot before the next write', async () => {
+    const store = createMemoryStorage();
+    const personal = createDefaultState();
+    personal.settings.userName = 'Алия';
+    personal.onboardingCompleted = true;
+    saveState(personal, store);
+    enableDemoMode(store);
+    store.setItem(DEMO_STORAGE_KEY, '{');
+    const session = createStorageSession(store, { request: (_, run) => run() });
+    const loaded = await session.load();
+    assert.ok(loaded.recoveryNotice);
+    assert.equal(loaded.isDemo, false);
+    assert.deepEqual(loaded.state, personal);
+    loaded.state.settings.theme = 'light';
+    assert.ok((await session.write(s => saveState(loaded.state, s))).ok);
+    assert.equal(loadState(store).state.settings.userName, 'Алия');
+  });
+
+  test('broken v2 collections are backed up before migration and full reset only removes Ledger keys', () => {
+    const store = createMemoryStorage();
+    store.setItem('other-app', 'keep');
+    const invalid = JSON.stringify({ ...createDefaultState(), transactions: { tx: { amount: 10 } } });
+    store.setItem(STORAGE_KEY, invalid);
+    const loaded = loadState(store);
+    assert.ok(loaded.recoveryNotice);
+    assert.equal(loaded.recoveryRaw, invalid);
+    assert.ok(store._keys().some(k => k.startsWith('pf_corrupted_backup_') && store.getItem(k) === invalid));
+    const previous = getRecoveryArchive(store);
+    store.setItem('pf_corrupted_backup_123', 'another');
+    assert.throws(() => resetPersonalData(store), /аварийную копию/);
+    assert.throws(() => resetPersonalData(store, previous), /аварийную копию/);
+    assert.equal(store.getItem('pf_corrupted_backup_123'), 'another');
+    resetPersonalData(store, getRecoveryArchive(store));
+    assert.deepEqual(store._keys(), ['other-app']);
+  });
+
+  test('quota failure keeps the original available for direct download', () => {
+    const store = createMemoryStorage();
+    store.setItem(STORAGE_KEY, '{broken');
+    store.setItem = () => { throw new Error('QuotaExceededError'); };
+    const loaded = loadState(store);
+    assert.equal(loaded.recoveryBackedUp, false);
+    assert.equal(loaded.recoveryRaw, '{broken');
+    assert.equal(store.getItem(STORAGE_KEY), '{broken');
+    assert.ok(loaded.recoveryNotice.includes('Не удалось создать'));
+  });
+
+  test('corrupt demo and v2 cannot hide a valid v1 fallback', () => {
+    const store = createMemoryStorage();
+    store.setItem('pf_data_v1', JSON.stringify({ schemaVersion: 1, settings: { userName: 'Алия' } }));
+    store.setItem(STORAGE_KEY, '{bad-profile');
+    store.setItem(DEMO_STORAGE_KEY, '{bad-demo');
+    store.setItem(DEMO_FLAG_KEY, '1');
+    const loaded = loadState(store);
+    assert.equal(loaded.isDemo, false);
+    assert.equal(loaded.state.settings.userName, 'Алия');
+    const backups = store._keys().filter(k => k.startsWith('pf_corrupted_backup_'));
+    assert.deepEqual(backups.map(k => store.getItem(k)).sort(), ['{bad-demo', '{bad-profile']);
+  });
+
+  test('legacy storage still upgrades a minimal v1 profile', () => {
+    const store = createMemoryStorage();
+    store.setItem('pf_data_v1', JSON.stringify({ schemaVersion: 1, settings: { userName: 'Алия' } }));
+    const loaded = loadState(store);
+    assert.equal(loaded.recoveryNotice, null);
+    assert.equal(loaded.state.settings.userName, 'Алия');
+    assert.equal(loaded.state.schemaVersion, 2);
+  });
+});
+
+suite('Storage — verified recovery and delayed writes', () => {
+  test('only an exact file matches corrupted text, including the BOM and line endings', async () => {
+    const raw = '\uFEFF{сломан\r\n';
+    assert.equal(await matchesRecoveryFile(null, raw), false);
+    assert.equal(await matchesRecoveryFile(new Blob([raw.slice(1)]), raw), false);
+    assert.equal(await matchesRecoveryFile(new Blob([raw.replace('{', '[')]), raw), false);
+    assert.equal(await matchesRecoveryFile(new Blob([raw]), raw), true);
+    assert.equal(await matchesRecoveryFile(new Blob([]), ''), true);
+  });
+
+  test('an unprotected profile cannot be replaced without verification of the same copy', async () => {
+    const store = createMemoryStorage();
+    store.setItem(STORAGE_KEY, '{bad');
+    const set = store.setItem;
+    store.setItem = (key, value) => {
+      if (key.startsWith('pf_corrupted_backup_')) throw new Error('QuotaExceededError');
+      set(key, value);
+    };
+    const session = createStorageSession(store, { request: (_, fn) => fn() });
+    const loaded = await session.load();
+    const write = s => saveState(loaded.state, s);
+    for (const verifiedCopy of [undefined, '{other']) {
+      const [attempt] = await Promise.allSettled([session.write(write, { verifiedCopy })]);
+      assert.equal(attempt.status, 'rejected');
+      assert.equal(store.getItem(STORAGE_KEY), '{bad');
+    }
+    assert.ok((await session.write(write, { verifiedCopy: loaded.recoveryRaw })).ok);
+    assert.equal(loadState(store).recoveryNotice, null);
+  });
+
+  test('a change during confirmation blocks stale work before applying it, even in the same tab', async () => {
+    for (const sameTab of [true, false]) {
+      const store = createMemoryStorage();
+      const locks = { request: (_, fn) => fn() };
+      const reviewer = createStorageSession(store, locks);
+      await reviewer.load();
+      const expectedRevision = reviewer.revision;
+      const writer = sameTab ? reviewer : createStorageSession(store, locks);
+      if (!sameTab) await writer.load();
+      const next = createDefaultState();
+      next.settings.userName = 'Новый профиль';
+      await writer.write(s => saveState(next, s));
+      let applied = false;
+      const [attempt] = await Promise.allSettled([
+        reviewer.write(() => { applied = true; }, { expectedRevision }),
+      ]);
+      assert.equal(attempt.status, 'rejected');
+      assert.equal(applied, false);
+      assert.equal(loadState(store).state.settings.userName, 'Новый профиль');
+    }
   });
 });
