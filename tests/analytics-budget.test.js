@@ -1,6 +1,7 @@
 import { suite, test, assert } from './harness.js';
+import { createBackupPayload, previewAndValidateBackup } from '../js/import-export.js';
 import { createDefaultState } from '../js/storage.js';
-import { createAccount, computeTotalBalance } from '../js/accounts.js';
+import { createAccount, computeTotalBalance, deleteOrResolveAccount } from '../js/accounts.js';
 import { createTransaction } from '../js/transactions.js';
 import {
   setMonthlyBudget,
@@ -208,5 +209,59 @@ suite('Analytics — KPIs, Chart Series & Local Insights', () => {
     }));
     const negAnalytics = computeAnalytics(state, { mode: 'month', ym: '2026-12' }, '2026-12-06');
     assert.equal(negAnalytics.series.cumulativeBalanceSeries[2].balance, -50000);
+  });
+});
+
+suite('Goals and budgets — preservation of amounts', () => {
+  test('merging either side preserves signed goal history through backup and restore', () => {
+    let state = buildFixtureState();
+    const [bank, savings] = state.accounts;
+    const goal = createGoal(state, { name: 'Покупка', linkedAccountId: savings.id, targetAmount: 50000 });
+    state = contributeToGoal(goal.state, goal.goal.id, {
+      fromAccountId: bank.id, amount: 25000, date: '2026-12-03', comment: 'Взнос',
+    }).state;
+    state = createTransaction(state, {
+      type: 'transfer', accountId: savings.id, toAccountId: bank.id, goalId: goal.goal.id,
+      amount: 5000, date: '2026-12-04', comment: 'Возврат',
+    }).state;
+    const before = computeGoalStatus(goal.goal, state);
+    for (const [source, target] of [[bank, savings], [savings, bank]]) {
+      const merged = deleteOrResolveAccount(state, source.id, { mode: 'transfer', targetAccountId: target.id }).state;
+      const backup = createBackupPayload(merged);
+      assert.equal(merged.schemaVersion, 2);
+      assert.equal(backup.schemaVersion, 3);
+      assert.equal(backup.data.schemaVersion, 3);
+      const { preview, migratedState: restored } = previewAndValidateBackup(JSON.stringify(backup));
+      assert.equal(preview.schemaVersion, 3);
+      assert.equal(restored.schemaVersion, 2);
+      const legacy = structuredClone(backup);
+      legacy.schemaVersion = legacy.data.schemaVersion = 2;
+      assert.deepEqual(previewAndValidateBackup(JSON.stringify(legacy)).migratedState, restored);
+      delete legacy.data.goals[0].mergedTransfers;
+      legacy.schemaVersion = legacy.data.schemaVersion = 3;
+      assert.equal(previewAndValidateBackup(JSON.stringify(legacy)).valid, false);
+      assert.equal(computeTotalBalance(restored.accounts, restored.transactions), computeTotalBalance(state.accounts, state.transactions));
+      const after = computeGoalStatus(restored.goals[0], restored);
+      assert.equal(after.savedAmount, 20000);
+      assert.deepEqual(after.history, before.history);
+      assert.equal(after.linkedAccount.id, target.id);
+      backup.data.goals[0].mergedTransfers[0].amount = 0.1;
+      assert.equal(previewAndValidateBackup(JSON.stringify(backup)).valid, false);
+    }
+  });
+
+  test('tiny income and limits with a large expense keep the dashboard and alerts available', () => {
+    const state = buildFixtureState();
+    state.transactions = state.transactions.filter(t => t.date === '2026-12-01' || t.date === '2026-12-02');
+    for (const tx of state.transactions) tx.amount = tx.type === 'income' ? 1 : 1000000000000;
+    state.budgets['2026-12'] = { overallLimit: 1, categoryLimits: { cat_exp_groceries: 1 } };
+    const analytics = computeAnalytics(state, { mode: 'month', ym: '2026-12' }, '2026-12-10');
+    assert.equal(analytics.kpis.savingsRateBps, null);
+    assert.equal(analytics.kpis.netCashFlow, -999999999999);
+    const budget = computeMonthlyBudgetStatus(state, '2026-12', '2026-12-10');
+    assert.equal(budget.status, 'exceeded');
+    assert.equal(budget.categories[0].status, 'exceeded');
+    const goal = createGoal(state, { name: 'Тест', initialSaved: 1000000000000, targetAmount: 1 });
+    assert.equal(computeGoalStatus(goal.goal, goal.state).progressBps, 10000);
   });
 });

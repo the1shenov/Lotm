@@ -539,8 +539,41 @@ export class BottomSheetManager {
   }
 }
 
+// Starting a browser download does not prove that the file was saved.
+// Compare bytes, including any BOM and invalid JSON, without parsing the file.
+export async function matchesRecoveryFile(file, content) {
+  const expected = new TextEncoder().encode(content);
+  if (!file || file.size !== expected.byteLength) return false;
+  const actual = new Uint8Array(await file.arrayBuffer());
+  return actual.length === expected.length && actual.every((byte, i) => byte === expected[i]);
+}
+
+function recoveryFilePicker(content, confirmButton) {
+  const status = el('span', { role: 'status', className: 'text-muted',
+    text: 'Выберите сохранённый файл для проверки. Он останется на устройстве.' });
+  const input = el('input', {
+    type: 'file', accept: '.json,application/json', 'aria-label': 'Проверить аварийную копию',
+    style: { maxWidth: '100%' },
+    onChange: async () => {
+      confirmButton.disabled = true;
+      const file = input.files[0];
+      if (!file) return;
+      status.textContent = 'Проверяем файл…';
+      try {
+        const matches = await matchesRecoveryFile(file, content);
+        if (input.files[0] !== file) return;
+        confirmButton.disabled = !matches;
+        status.textContent = matches ? 'Копия проверена.' : 'Содержимое отличается. Выберите точную копию.';
+      } catch {
+        if (input.files[0] === file) status.textContent = 'Не удалось прочитать файл. Повторите выбор.';
+      }
+    },
+  });
+  return el('label', { className: 'stack-xs' }, status, input);
+}
+
 // Custom accessible modal dialog (replaces alert/confirm)
-export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'Подтвердить', cancelLabel = 'Отмена', danger = false, extraActions = [] }) {
+export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'Подтвердить', cancelLabel = 'Отмена', danger = false, extraActions = [], requiredCopy = null }) {
   return new Promise((resolve) => {
     clearNode(rootEl);
     rootEl.hidden = false;
@@ -562,6 +595,14 @@ export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'По
       onClick: () => close(false),
     });
 
+    const confirmButton = el('button', {
+      type: 'button',
+      className: danger ? 'btn-danger' : 'btn-primary',
+      text: confirmLabel,
+      disabled: requiredCopy !== null,
+      onClick: () => { if (!confirmButton.disabled) close(true); },
+    });
+
     const card = el(
       'div',
       { className: 'dialog-card', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
@@ -575,6 +616,7 @@ export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'По
           onClick: () => act.onClick(),
         }),
       ),
+      requiredCopy !== null ? recoveryFilePicker(requiredCopy, confirmButton) : null,
       el(
         'div',
         { className: 'filter-grid-2' },
@@ -586,12 +628,7 @@ export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'По
               onClick: () => close(false),
             })
           : null,
-        el('button', {
-          type: 'button',
-          className: danger ? 'btn-danger' : 'btn-primary',
-          text: confirmLabel,
-          onClick: () => close(true),
-        }),
+        confirmButton,
       ),
     );
 

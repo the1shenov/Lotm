@@ -84,6 +84,8 @@ suite('Import/Export — JSON Backup, Validation & XSS Preservation', () => {
     }));
 
     const payload = createBackupPayload(state, '2026-12-06T12:00:00.000Z');
+    assert.equal(payload.schemaVersion, 2);
+    assert.equal(payload.data.schemaVersion, 2);
     const json = JSON.stringify(payload);
     const result = previewAndValidateBackup(json);
 
@@ -212,5 +214,15 @@ suite('Import — financial data integrity', () => {
     assert.equal(next.importedCount, 2);
     assert.equal(applyBankCSVImport(next.state, preview.items).importedCount, 0);
     assert.equal(applyBankCSVImport(state, preview.items, { skipDuplicates: false }).importedCount, 4);
+  });
+});
+
+suite('CSV — strict dates', () => {
+  test('validates the entire cell including optional time and seconds', () => {
+    for (const raw of ['2026-12-123', '06.12.2026abc', '2026-12-01 24:00', '01/12/2026 1:60', '2026-12-01T10:00:60']) {
+      assert.equal(parseFlexibleCSVDate(raw), null, raw);
+    }
+    assert.deepEqual(parseFlexibleCSVDate(' 2026-12-06T09:10:59 '), { date: '2026-12-06', time: '09:10' });
+    assert.deepEqual(parseFlexibleCSVDate('6/12/2026 0:05'), { date: '2026-12-06', time: '00:05' });
   });
 });

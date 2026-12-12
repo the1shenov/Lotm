@@ -101,16 +101,24 @@ export function exportTransactionsToCSV(state, { startDate = '', endDate = '', d
   return `\uFEFF${lines.join('\n')}`;
 }
 
+// Older clients silently discard mergedTransfers in v2. Mark both layers of
+// the file, including the inner data read by clients that ignore the envelope.
+export const MERGED_TRANSFERS_BACKUP_VERSION = 3;
+
 export function createBackupPayload(state, nowISO = new Date().toISOString()) {
   const check = validateState(state);
   if (!check.valid) {
     throw new Error(`Невозможно создать резервную копию: ${check.errors[0]}`);
   }
+  const data = structuredClone(state);
+  if (data.goals.some(goal => goal.mergedTransfers?.length)) {
+    data.schemaVersion = MERGED_TRANSFERS_BACKUP_VERSION;
+  }
   return {
     app: 'Personal Finance',
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: data.schemaVersion,
     createdAt: nowISO,
-    data: structuredClone(state),
+    data,
   };
 }
 
@@ -139,8 +147,9 @@ export function previewAndValidateBackup(jsonString) {
   try {
     const wrapped = Object.hasOwn(parsed, 'data') || Object.hasOwn(parsed, 'app');
     const candidateData = wrapped ? parsed.data : parsed;
+    const fileVersion = candidateData?.schemaVersion ?? 1;
     if (wrapped && (parsed.app !== 'Personal Finance' ||
-        parsed.schemaVersion !== (candidateData?.schemaVersion ?? 1))) {
+        parsed.schemaVersion !== fileVersion)) {
       throw new Error('Неверный формат или версия резервной копии');
     }
     if (!Array.isArray(candidateData?.accounts) || !Array.isArray(candidateData.transactions)) {
@@ -148,6 +157,13 @@ export function previewAndValidateBackup(jsonString) {
     }
     if (candidateData.schemaVersion == null && !('settings' in candidateData && 'categories' in candidateData)) {
       throw new Error('Не удалось распознать старый формат резервной копии');
+    }
+    // The local profile remains v2. Only files with merged history need v3.
+    if (fileVersion === MERGED_TRANSFERS_BACKUP_VERSION) {
+      if (!Array.isArray(candidateData.goals) || !candidateData.goals.some(goal => goal?.mergedTransfers?.length)) {
+        throw new Error('В копии v3 отсутствует история переводов объединённых счетов');
+      }
+      candidateData.schemaVersion = SCHEMA_VERSION;
     }
     if (candidateData.schemaVersion === SCHEMA_VERSION) {
       const original = validateState(candidateData);
@@ -194,7 +210,7 @@ export function previewAndValidateBackup(jsonString) {
       errors: [],
       migratedState: migrated,
       preview: {
-        schemaVersion: migrated.schemaVersion,
+        schemaVersion: fileVersion,
         createdAt,
         userName: migrated.settings.userName || 'Без имени',
         currencySymbol: migrated.settings.currencySymbol || 'сом',
@@ -321,38 +337,12 @@ export function parseFlexibleCSVDate(raw) {
   const str = String(raw || '').trim();
   if (!str) return null;
 
-  let datePart = '';
-  let timePart = '';
-
-  const isoMatch = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?)?/.exec(str);
-  if (isoMatch) {
-    const y = isoMatch[1];
-    const m = isoMatch[2].padStart(2, '0');
-    const d = isoMatch[3].padStart(2, '0');
-    datePart = `${y}-${m}-${d}`;
-    if (isoMatch[4] && isoMatch[5]) {
-      timePart = `${isoMatch[4].padStart(2, '0')}:${isoMatch[5]}`;
-    }
-  } else {
-    const dmyMatch = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?)?/.exec(str);
-    if (dmyMatch) {
-      const d = dmyMatch[1].padStart(2, '0');
-      const m = dmyMatch[2].padStart(2, '0');
-      const y = dmyMatch[3];
-      datePart = `${y}-${m}-${d}`;
-      if (dmyMatch[4] && dmyMatch[5]) {
-        timePart = `${dmyMatch[4].padStart(2, '0')}:${dmyMatch[5]}`;
-      }
-    }
-  }
-
-  if (!datePart || !isValidLocalDate(datePart)) {
-    return null;
-  }
-  if (timePart && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(timePart)) {
-    timePart = '';
-  }
-  return { date: datePart, time: timePart };
+  const match = /^(?:(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})|(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}))(?:(?:T|\s+)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?)?$/u.exec(str);
+  if (!match) return null;
+  const [, y, m, d, day, month, year, hour, minute] = match;
+  const date = [y || year, (m || month).padStart(2, '0'), (d || day).padStart(2, '0')].join('-');
+  if (!isValidLocalDate(date)) return null;
+  return { date, time: hour ? `${hour.padStart(2, '0')}:${minute}` : '' };
 }
 
 export function guessCSVColumnMapping(headers) {
@@ -385,7 +375,7 @@ function resolveTypeHint(rawType) {
 }
 
 const currencyCodes = new Map([
-  ['сом', 'KGS'], ['₽', 'RUB'], ['$', 'USD'], ['€', 'EUR'],
+  ['сом', 'KGS'], ['₽', 'RUB'], ['$', 'USD'], ['€', 'EUR'], ['₸', 'KZT'],
 ]);
 
 function checkCurrency(label, currency) {
@@ -393,9 +383,13 @@ function checkCurrency(label, currency) {
   if (code !== currency) throw new Error(`Валюта ${label} отличается от ${currency}`);
 }
 
+function currencyLabels(value) {
+  return String(value ?? '').match(/\b(?:KGS|USD|EUR|RUB|GBP|KZT|CNY)\b|[€₽$₸]|сом/giu) || [];
+}
+
 function readBankAmount(raw, currency, allowZero) {
   let text = String(raw ?? '').trim();
-  const label = text.match(/^[a-zа-яё₽$€]+|[a-zа-яё₽$€]+$/iu);
+  const label = text.match(/^[a-zа-яё₽$€₸]+|[a-zа-яё₽$€₸]+$/iu);
   if (label) {
     checkCurrency(label[0], currency);
     text = text.replace(label[0], '').trim();
@@ -445,7 +439,7 @@ export function previewBankCSVImport(rows, mapping, state) {
 
       for (const col of mapping.amountCol >= 0 ? [mapping.amountCol] : [mapping.debitCol, mapping.creditCol]) {
         const header = mapping.headers?.[col] || '';
-        for (const label of header.match(/\b(?:KGS|USD|EUR|RUB|GBP|KZT|CNY)\b|[€₽$]|сом/giu) || []) {
+        for (const label of currencyLabels(header)) {
           checkCurrency(label, currency);
         }
       }
@@ -575,14 +569,26 @@ export function applyBankCSVImport(state, previewItems, { skipDuplicates = true 
 // Its "Операция" column is a description, not the income/expense direction.
 export function previewMBankImport(statement, targetAccountId, state) {
   const { columns, balances, currency, headers, operations } = statement;
-  if (currency) checkCurrency(currency, state.settings.currencyCode);
+  const currencyCode = state.settings.currencyCode;
+  const labels = new Set(statement.currencies || []);
+  if (currency) labels.add(currency);
+  for (const value of [headers[columns.debitCol], headers[columns.creditCol], balances.opening, balances.closing]) {
+    for (const label of currencyLabels(value)) labels.add(label);
+  }
+  for (const label of labels) checkCurrency(label, currencyCode);
+  let requiresCurrencyConfirmation = false;
   const rows = operations.map(({ cells }) => {
     const [party, operation] = [cells[columns.partyCol], cells[columns.operationCol]]
       .map((value) => String(value ?? '').trim());
     const comment = party && operation && party !== operation ? `${party} · ${operation}` : party || operation;
-    const date = String(cells[columns.dateCol] || '').trim();
+    const rowCurrency = String(cells[columns.currencyCol] ?? '').trim();
+    if (rowCurrency) checkCurrency(rowCurrency, currencyCode);
+    const amounts = [cells[columns.debitCol], cells[columns.creditCol]];
+    const amountLabels = amounts.flatMap(currencyLabels);
+    for (const label of amountLabels) checkCurrency(label, currencyCode);
+    if (!labels.size && !rowCurrency && !amountLabels.length) requiresCurrencyConfirmation = true;
     return [
-      /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})(?:[T\s]+(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?$/u.test(date) ? date : '',
+      cells[columns.dateCol],
       cells[columns.debitCol], cells[columns.creditCol], comment, cells[columns.currencyCol],
     ];
   });
@@ -607,7 +613,7 @@ export function previewMBankImport(statement, targetAccountId, state) {
     return acc;
   }, { income: 0n, expense: 0n });
   const reconciliation = reconcileMBank(balances, totals, preview.errorCount, state.settings.currencyCode);
-  return { ...preview, items, duplicateCount: items.filter((item) => item.isDuplicate).length, reconciliation };
+  return { ...preview, currencyCode, requiresCurrencyConfirmation, items, duplicateCount: items.filter((item) => item.isDuplicate).length, reconciliation };
 }
 
 function matchSide(tx, accountId) {
@@ -692,7 +698,11 @@ function reconcileMBank(balances, totals, errorCount, currency) {
   };
 }
 
-export function applyMBankImport(state, preview, decisions = new Map()) {
+export function applyMBankImport(state, preview, decisions = new Map(), { confirmedCurrency } = {}) {
+  if (preview.currencyCode !== state.settings.currencyCode ||
+      (preview.requiresCurrencyConfirmation && confirmedCurrency !== preview.currencyCode)) {
+    throw new Error('Проверьте валюту выписки перед импортом');
+  }
   const selected = [];
   let skippedDuplicates = 0;
   let skippedErrors = 0;

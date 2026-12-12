@@ -70,8 +70,16 @@ export function parseMBankWorkbook(bytes, XLSX) {
     });
     const columns = headerColumns(rows[header]);
     const headers = rows[header].map(text);
-    const currency = rows.slice(0, header).flat().map(text)
-      .map((v) => /^(?:валюта|currency)\s*:?\s*([A-Z]{3}|сом)\s*$/iu.exec(v)?.[1]).find(Boolean) || '';
+    // Merged header cells can leave empty columns between the label and the code.
+    const currencies = [];
+    for (const row of rows.slice(0, header)) {
+      row.forEach((value, i) => {
+        const match = /^(?:валюта(?: сч[её]та)?|currency)(?:\s*:\s*|\s+|$)(.*)$/iu.exec(text(value));
+        if (!match) return;
+        const code = match[1].trim() || text(row.slice(i + 1).find((cell) => !blank(cell)));
+        if (code) currencies.push(code);
+      });
+    }
     const balances = { opening: null, closing: null };
     const operations = [];
     const date1904 = Boolean(book.Workbook?.WBProps?.date1904);
@@ -104,7 +112,7 @@ export function parseMBankWorkbook(bytes, XLSX) {
       operations.push({ rowIndex: i + 1, cells });
     }
 
-    statements.push({ headers, columns, currency, balances, operations });
+    statements.push({ headers, columns, currency: currencies[0] || '', currencies, balances, operations });
   }
 
   if (statements.length !== 1) {

@@ -744,7 +744,7 @@ export function renderCategoryHorizontalBars(container, series, fmtMoney, animat
 
   series.forEach((item, idx) => {
     const widthPct = Math.max(4, Math.round((item.amount / maxAmount) * 100));
-    const deltaText = item.deltaBps !== null ? formatBasisPoints(item.deltaBps, { showSign: true }) : 'новый';
+    const deltaText = item.prevAmount ? formatBasisPoints(item.deltaBps, { showSign: true }) : 'новый';
 
     const rowBtn = el(
       'button',

@@ -152,3 +152,14 @@ suite('Finance — Local Calendar & Periods', () => {
     assert.equal(getMonthRangeLabel('2026-12'), 'Декабрь 2026');
   });
 });
+
+suite('Finance — extreme percentages', () => {
+  test('out-of-range percentages are unavailable without weakening integer checks', () => {
+    for (const sign of [-1, 1]) {
+      assert.equal(calcBasisPoints(sign * MAX_AMOUNT_TYIYN, 1), null);
+      assert.equal(calcPercentChange(sign * MAX_AMOUNT_TYIYN, 1), null);
+    }
+    assert.throws(() => calcBasisPoints(1.5, 1), RangeError);
+    assert.throws(() => calcPercentChange(1, Number.MAX_SAFE_INTEGER + 1), RangeError);
+  });
+});

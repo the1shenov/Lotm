@@ -205,12 +205,24 @@ export function deleteOrResolveAccount(state, accountId, resolution = null) {
           : a),
       );
 
+    // A transfer between the merged accounts no longer moves money, but its
+    // signed contribution still belongs to the goal's history.
+    const goalsById = new Map(state.goals.map((g) => [g.id, g]));
+    const mergedByGoal = new Map();
     const nextTransactions = state.transactions
       .filter((tx) => {
         if (tx.type !== 'transfer') return true;
         const isPair =
           (tx.accountId === accountId && tx.toAccountId === targetId) ||
           (tx.accountId === targetId && tx.toAccountId === accountId);
+        const linked = goalsById.get(tx.goalId)?.linkedAccountId;
+        if (isPair && (linked === accountId || linked === targetId)) {
+          if (!mergedByGoal.has(tx.goalId)) mergedByGoal.set(tx.goalId, []);
+          mergedByGoal.get(tx.goalId).push({
+            id: tx.id, date: tx.date, comment: tx.comment,
+            amount: linked === tx.toAccountId ? tx.amount : -tx.amount,
+          });
+        }
         return !isPair;
       })
       .map((tx) => ({
@@ -219,9 +231,11 @@ export function deleteOrResolveAccount(state, accountId, resolution = null) {
         toAccountId: tx.toAccountId === accountId ? targetId : tx.toAccountId,
       }));
 
-    const nextGoals = state.goals.map((g) =>
-      (g.linkedAccountId === accountId ? { ...g, linkedAccountId: targetId } : g),
-    );
+    const nextGoals = state.goals.map((g) => {
+      const merged = mergedByGoal.get(g.id);
+      const goal = g.linkedAccountId === accountId ? { ...g, linkedAccountId: targetId } : g;
+      return merged ? { ...goal, mergedTransfers: [...(g.mergedTransfers || []), ...merged] } : goal;
+    });
 
     const nextRecurring = state.recurring.map((r) =>
       (r.accountId === accountId ? { ...r, accountId: targetId } : r),

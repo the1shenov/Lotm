@@ -84,6 +84,13 @@ export function divideTyiynRounded(numerator, denominator) {
   return Number(result);
 }
 
+// Derived percentages can exceed the safe range even when both amounts are valid.
+// Return the same unavailable value used for an undefined ratio.
+function safeBasisPoints(value) {
+  const bps = Number(value);
+  return Number.isSafeInteger(bps) ? bps : null;
+}
+
 export function calcBasisPoints(part, whole) {
   assertSafeInteger(part, 'Часть');
   assertSafeInteger(whole, 'Целое');
@@ -97,10 +104,7 @@ export function calcBasisPoints(part, whole) {
   const r = absNum % absDen;
   const roundedAbs = r * 2n >= absDen ? q + 1n : q;
   const signed = negative ? -roundedAbs : roundedAbs;
-  if (signed > BigInt(Number.MAX_SAFE_INTEGER) || signed < BigInt(Number.MIN_SAFE_INTEGER)) {
-    throw new RangeError('Процентное значение превышает безопасный диапазон');
-  }
-  return Number(signed);
+  return safeBasisPoints(signed);
 }
 
 export function calcPercentChange(current, previous) {
@@ -116,7 +120,7 @@ export function calcPercentChange(current, previous) {
   const r = absScaled % absPrev;
   const roundedAbs = r * 2n >= absPrev ? q + 1n : q;
   const result = negative ? -roundedAbs : roundedAbs;
-  return Number(result);
+  return safeBasisPoints(result);
 }
 
 export function formatBasisPoints(bps, { showSign = false, decimals = 1 } = {}) {
