@@ -19,7 +19,42 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Run the Ledger test suite
+      - name: Run Ledger unit & integrity tests (Asia/Bishkek)
         env:
           TZ: Asia/Bishkek
         run: node tests/run.js
+      - name: Run Ledger unit & integrity tests (UTC)
+        env:
+          TZ: UTC
+        run: node tests/run.js
+      - name: Run headless Chromium E2E smoke suite
+        env:
+          TZ: Asia/Bishkek
+        run: node tests/e2e-smoke.mjs
+
+  android-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK components
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0'
+      - name: Bundle web assets & sync Capacitor Android
+        run: |
+          npm ci --no-audit --no-fund
+          npm run android:sync
+      - name: Run Android JUnit tests & unsigned R8 release build
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease
