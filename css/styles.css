@@ -11,8 +11,8 @@ html[data-theme="dark"] {
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #F5F5F7;
-  --text-secondary: #94949F;
-  --text-muted: #6C6C78;
+  --text-secondary: #ACACBA;
+  --text-muted: #A0A0AE;
   --color-income: #5DD6A0;
   --color-income-soft: rgba(93, 214, 160, 0.14);
   --color-expense: #FF777F;
@@ -43,7 +43,7 @@ html[data-theme="light"] {
   --border-strong: rgba(16, 18, 28, 0.15);
   --text-primary: #14151C;
   --text-secondary: #5E6070;
-  --text-muted: #8B8E9E;
+  --text-muted: #626577;
   --color-income: #139D63;
   --color-income-soft: rgba(19, 157, 99, 0.12);
   --color-expense: #DE3B4B;
@@ -75,7 +75,7 @@ html[data-theme="light"] {
     --border-strong: rgba(16, 18, 28, 0.15);
     --text-primary: #14151C;
     --text-secondary: #5E6070;
-    --text-muted: #8B8E9E;
+    --text-muted: #626577;
     --color-income: #139D63;
     --color-income-soft: rgba(19, 157, 99, 0.12);
     --color-expense: #DE3B4B;
@@ -263,9 +263,8 @@ button {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .top-actions {
@@ -495,17 +494,15 @@ button {
   font-size: 17px;
   font-weight: 700;
   letter-spacing: -0.02em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .metric-sub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .text-income { color: var(--color-income); }
@@ -896,6 +893,7 @@ button {
 }
 
 .chip-btn {
+  flex-shrink: 0;
   min-width: 44px;
   min-height: 44px;
   padding: 7px 14px;
@@ -1286,7 +1284,7 @@ html[data-theme="light"] .btn-primary {
 }
 
 .nav-label {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -1827,4 +1825,77 @@ body[data-animations="off"] *::after {
   padding-block: 0.75rem;
   border-bottom: 1px solid var(--border-subtle);
   overflow-wrap: anywhere;
+}
+
+/* Keep account choices visible even when labels wrap. */
+.onboarding-container .chip-scroll {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.onboarding-container .chip-btn {
+  justify-content: flex-start;
+  padding-inline: 10px;
+  border-radius: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.chip-btn svg, .metric-label svg { flex-shrink: 0; }
+
+#view-analytics > .chip-scroll {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+#view-analytics > .chip-scroll .chip-btn {
+  flex: 1 0 auto;
+  justify-content: center;
+  padding-inline: 8px;
+}
+
+/* Separate period totals from the six supporting indicators. */
+.analytics-metrics .metric-card:nth-child(3) {
+  grid-column: 1 / -1;
+  background: var(--hero-gradient);
+  border-color: var(--color-accent-soft);
+  padding: 16px;
+}
+
+.analytics-metrics .metric-card:nth-child(3) .metric-value {
+  font-size: clamp(22px, 6vw, 28px);
+}
+
+.analytics-metrics .metric-card:nth-child(n+4) {
+  padding: 10px 4px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+  border-radius: 0;
+  gap: 3px;
+}
+
+.metric-label { font-weight: 500; }
+.metric-value, .hero-balance { font-variant-numeric: tabular-nums; }
+
+.field-select {
+  padding-right: 32px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+                    linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+  background-size: 5px 5px;
+  background-position: right 18px center, right 13px center;
+  background-repeat: no-repeat;
+}
+
+button:focus-visible, .field-select:focus-visible, .field-input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 374px) {
+  #view-settings .filter-grid-2,
+  #view-analytics .filter-grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .metric-card { padding: 11px 9px; }
+  .metric-value { font-size: 16px; }
 }

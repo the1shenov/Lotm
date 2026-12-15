@@ -143,7 +143,7 @@ export function renderAnalyticsView() {
 
   const kpiGrid = el(
     'section',
-    { className: 'metrics-grid', 'aria-label': 'Ключевые показатели' },
+    { className: 'metrics-grid analytics-metrics', 'aria-label': 'Ключевые показатели' },
     kpiCard('Общие доходы', fmt(kpis.totalIncome), incDelta.text, 'text-income', incDelta.cls),
     kpiCard('Общие расходы', fmt(kpis.totalExpense), expDelta.text, 'text-expense', expDelta.cls),
     kpiCard(
@@ -152,8 +152,8 @@ export function renderAnalyticsView() {
       `${fmt(comparison.netCashFlowDelta, { showSign: true })} к прошл.`,
       kpis.netCashFlow > 0 ? 'text-income' : kpis.netCashFlow < 0 ? 'text-expense' : '',
     ),
-    kpiCard('Ср. расход в день', fmt(kpis.avgDailyExpense), avgDailyDelta.text, '', avgDailyDelta.cls),
-    kpiCard('Средний размер траты', fmt(kpis.avgTransactionAmount), avgTxDelta.text, '', avgTxDelta.cls),
+    kpiCard('Расход в день', fmt(kpis.avgDailyExpense), avgDailyDelta.text, '', avgDailyDelta.cls),
+    kpiCard('Средний чек', fmt(kpis.avgTransactionAmount), avgTxDelta.text, '', avgTxDelta.cls),
     kpiCard(
       'Количество операций',
       String(kpis.transactionCount),
