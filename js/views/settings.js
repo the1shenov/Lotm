@@ -162,7 +162,7 @@ export function renderSettingsView() {
     el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Имя пользователя' }), nameInput),
     el(
       'div',
-      { className: 'filter-grid-2' },
+      { className: 'stack-md' },
       el(
         'div',
         { className: 'field-group' },
