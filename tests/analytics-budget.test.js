@@ -1,19 +1,22 @@
 import { suite, test, assert } from './harness.js';
 import { createBackupPayload, previewAndValidateBackup } from '../js/import-export.js';
 import { createDefaultState } from '../js/storage.js';
-import { createAccount, computeTotalBalance, deleteOrResolveAccount } from '../js/accounts.js';
+import { createAccount, computeTotalBalance, deleteOrResolveAccount, resolveAccountDependencies } from '../js/accounts.js';
 import { createTransaction } from '../js/transactions.js';
 import {
   setMonthlyBudget,
   computeMonthlyBudgetStatus,
   computeExpenseForecast,
   createGoal,
+  updateGoal,
   contributeToGoal,
   computeGoalStatus,
   createRecurring,
+  updateRecurring,
   getRecurringStatus,
   confirmRecurringPayment,
 } from '../js/budget.js';
+import { getPeriodBounds, getPreviousPeriodBounds } from '../js/finance.js';
 import { computeAnalytics, generateFinancialInsights } from '../js/analytics.js';
 
 function buildFixtureState() {
@@ -263,5 +266,122 @@ suite('Goals and budgets — preservation of amounts', () => {
     assert.equal(budget.categories[0].status, 'exceeded');
     const goal = createGoal(state, { name: 'Тест', initialSaved: 1000000000000, targetAmount: 1 });
     assert.equal(computeGoalStatus(goal.goal, goal.state).progressBps, 10000);
+  });
+
+  test('goal unlink explicitly handles mergedTransfers (keep_manual vs clear) without leaking stale transfers', () => {
+    let state = buildFixtureState();
+    const [bank, savings] = state.accounts;
+    let goal;
+    ({ state, goal } = createGoal(state, { name: 'Ноутбук', linkedAccountId: savings.id, targetAmount: 100000 }));
+    ({ state } = contributeToGoal(state, goal.id, { fromAccountId: bank.id, amount: 30000, date: '2026-12-03', comment: 'Взнос' }));
+    ({ state } = deleteOrResolveAccount(state, savings.id, { mode: 'transfer', targetAccountId: bank.id }));
+    assert.equal(state.goals[0].mergedTransfers.length, 1);
+
+    // Keep accumulated merged amount in manual contributions when unlinking
+    const kept = updateGoal(state, goal.id, { linkedAccountId: null, mergedTransfersAction: 'keep_manual', date: '2026-12-06' }).state;
+    assert.equal(kept.goals[0].mergedTransfers, undefined);
+    assert.equal(kept.goals[0].manualContributions.length, 1);
+    assert.equal(computeGoalStatus(kept.goals[0], kept).savedAmount, 30000);
+
+    // Clear mergedTransfers explicitly when unlinking
+    const cleared = updateGoal(state, goal.id, { linkedAccountId: null, mergedTransfersAction: 'clear' }).state;
+    assert.equal(cleared.goals[0].mergedTransfers, undefined);
+    assert.equal(computeGoalStatus(cleared.goals[0], cleared).savedAmount, 0);
+  });
+
+  test('paused recurring cannot be confirmed, heatmap skips income-only days & supports includeHeatmap:false, and 1970 boundary is safe', () => {
+    let state = buildFixtureState();
+    const [mbank] = state.accounts;
+    let rec;
+    ({ state, recurring: rec } = createRecurring(state, {
+      title: 'Пауза-тест',
+      kind: 'subscription',
+      amount: 10000,
+      type: 'expense',
+      categoryId: 'cat_exp_subscriptions',
+      accountId: mbank.id,
+      frequency: 'monthly',
+      nextDueDate: '2026-12-06',
+    }));
+    ({ state } = updateRecurring(state, rec.id, { active: false }));
+    assert.throws(() => confirmRecurringPayment(state, rec.id, '2026-12-06'), /паузе/);
+
+    // Heatmap excludes income-only day (2026-12-01 has salary income only, no expense)
+    const full = computeAnalytics(state, { mode: 'month', ym: '2026-12' }, '2026-12-06');
+    const dec1 = full.series.calendarHeatmapSeries.days.find((d) => d.date === '2026-12-01');
+    assert.equal(dec1.income > 0, true);
+    assert.equal(dec1.expense, 0);
+    assert.equal(dec1.level, 0);
+
+    // includeHeatmap: false skips heatmap computation
+    const light = computeAnalytics(state, { mode: 'month', ym: '2026-12', includeHeatmap: false }, '2026-12-06');
+    assert.equal(light.series.calendarHeatmapSeries, null);
+
+    // 1970-01 previous period does not silently fall back to current year
+    const jan1970 = getPeriodBounds({ mode: 'month', ym: '1970-01' });
+    const prev = getPreviousPeriodBounds(jan1970);
+    assert.equal(prev.ym, '1969-12');
+    assert.equal(prev.startDate, '1969-12-01');
+    const yr1970 = getPeriodBounds({ mode: 'year', anchorDate: '1970-06-15' });
+    assert.equal(getPreviousPeriodBounds(yr1970).year, 1969);
+  });
+
+  test('goal re-link preserves transfer sign without double-counting, archive transfer preserves mergedTransfers, recurring rename preserves anchorDay, and 1970 week/custom work', () => {
+    let state = buildFixtureState();
+    const [bank, savings] = state.accounts;
+    let savings2, goal;
+    ({ state, account: savings2 } = createAccount(state, { name: 'Вклад 2', type: 'savings', initialBalance: 0 }));
+    ({ state, goal } = createGoal(state, { name: 'Подушка', targetAmount: 100000, linkedAccountId: savings.id }));
+    ({ state } = contributeToGoal(state, goal.id, { fromAccountId: bank.id, amount: 20000, date: '2026-12-03', comment: 'Взнос 1' }));
+
+    // P1-05: re-link goal from savings -> bank (where transfer originally came FROM bank)
+    // Progress MUST stay +20000 (NOT flip to -20000 -> 0!)
+    ({ state } = updateGoal(state, goal.id, { linkedAccountId: bank.id }));
+    let gs = computeGoalStatus(state.goals[0], state);
+    assert.equal(gs.savedAmount, 20000);
+    assert.equal(gs.history.length, 1);
+
+    // Re-linking back to savings MUST NOT double count
+    ({ state } = updateGoal(state, goal.id, { linkedAccountId: savings.id }));
+    gs = computeGoalStatus(state.goals[0], state);
+    assert.equal(gs.savedAmount, 20000);
+    assert.equal(gs.history.length, 1);
+
+    // Unlinking to null MUST preserve history and +20000 by default
+    ({ state } = updateGoal(state, goal.id, { linkedAccountId: null }));
+    gs = computeGoalStatus(state.goals[0], state);
+    assert.equal(gs.savedAmount, 20000);
+    assert.equal(gs.history.length, 1);
+
+    // P1-06: resolveAccountDependencies with transfer preserves mergedTransfers intact by default
+    ({ state } = updateGoal(state, goal.id, { linkedAccountId: savings.id }));
+    const resolved = resolveAccountDependencies(state, savings.id, {
+      goals: [{ goalId: goal.id, action: 'transfer', targetAccountId: savings2.id }],
+    }).state;
+    const movedGoal = resolved.goals.find((g) => g.id === goal.id);
+    assert.equal(movedGoal.linkedAccountId, savings2.id);
+    assert.equal(movedGoal.initialSaved, 0);
+    assert.equal(movedGoal.mergedTransfers.length, 1);
+    assert.equal(computeGoalStatus(movedGoal, resolved).savedAmount, 20000);
+
+    // P2-01: renaming monthly recurring payment (Jan 31 -> Feb 28) preserves anchorDay=31 so next is Mar 31
+    let rec;
+    ({ state, recurring: rec } = createRecurring(state, {
+      title: 'Аренда', kind: 'other', amount: 50000, type: 'expense',
+      categoryId: 'cat_exp_home', accountId: bank.id, frequency: 'monthly', nextDueDate: '2026-01-31',
+    }));
+    ({ state } = confirmRecurringPayment(state, rec.id, '2026-01-31'));
+    assert.equal(state.recurring.find((r) => r.id === rec.id).nextDueDate, '2026-02-28');
+    ({ state } = updateRecurring(state, rec.id, { title: 'Аренда квартиры', nextDueDate: '2026-02-28' }));
+    assert.equal(state.recurring.find((r) => r.id === rec.id).anchorDay, 31);
+    ({ state } = confirmRecurringPayment(state, rec.id, '2026-02-28'));
+    assert.equal(state.recurring.find((r) => r.id === rec.id).nextDueDate, '2026-03-31');
+
+    // P2-03: 1970-01-01 in week and custom modes must not throw
+    const week1970 = computeAnalytics(state, { mode: 'week', anchorDate: '1970-01-01', firstDayOfWeek: 1 }, '1970-01-01');
+    assert.equal(week1970.bounds.startDate, '1969-12-29');
+    assert.equal(week1970.bounds.endDate, '1970-01-04');
+    const custom1970 = computeAnalytics(state, { mode: 'custom', startDate: '1970-01-01', endDate: '1970-01-02' }, '1970-01-02');
+    assert.equal(custom1970.bounds.daysCount, 2);
   });
 });

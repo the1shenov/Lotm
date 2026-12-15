@@ -1,6 +1,6 @@
 // Accounts & wallets domain logic: presets, metrics, net worth, archive & migration delete.
 
-import { assertSafeInteger, parseAmountToTyiyn, safeAdd, safeSub, safeSum } from './finance.js';
+import { MAX_AMOUNT_TYIYN, assertSafeInteger, parseAmountToTyiyn, safeAdd, safeSub, safeSum } from './finance.js';
 
 export const ACCOUNT_TYPES = {
   mbank: { label: 'MBank', icon: 'smartphone', color: '#5DD6A0' },
@@ -20,6 +20,9 @@ function generateId(prefix) {
 function parseInitialBalance(value) {
   if (typeof value === 'number') {
     assertSafeInteger(value, 'Начальный баланс');
+    if (Math.abs(value) > MAX_AMOUNT_TYIYN) {
+      throw new Error('Начальный баланс превышает максимально допустимый диапазон');
+    }
     return value;
   }
   if (value === '' || value === null || value === undefined) {
@@ -75,6 +78,17 @@ export function updateAccount(state, accountId, patch = {}) {
     ? parseInitialBalance(patch.initialBalance)
     : existing.initialBalance;
 
+  const nextArchived = patch.archived !== undefined ? Boolean(patch.archived) : existing.archived;
+  if (nextArchived && !existing.archived) {
+    const deps = getAccountDependencies(state, accountId);
+    if (deps.hasActiveDependencies) {
+      const err = new Error('Нельзя архивировать счёт: к нему привязаны активные цели или регулярные платежи. Сначала перенесите, приостановите или отвяжите их.');
+      err.code = 'ACCOUNT_HAS_ACTIVE_DEPENDENCIES';
+      err.dependencies = deps;
+      throw err;
+    }
+  }
+
   const updated = {
     ...existing,
     name: cleanName,
@@ -82,7 +96,7 @@ export function updateAccount(state, accountId, patch = {}) {
     initialBalance: nextInitBal,
     color: typeof patch.color === 'string' && patch.color ? patch.color : existing.color,
     icon: typeof patch.icon === 'string' && patch.icon ? patch.icon : existing.icon,
-    archived: patch.archived !== undefined ? Boolean(patch.archived) : existing.archived,
+    archived: nextArchived,
   };
 
   const accounts = state.accounts.slice();
@@ -136,20 +150,52 @@ export function computeAccountMetrics(account, transactions) {
   };
 }
 
+export function computeAllAccountBalances(accounts, transactions) {
+  const balances = new Map();
+  for (const acc of accounts) {
+    assertSafeInteger(acc.initialBalance, 'Начальный баланс счёта');
+    balances.set(acc.id, BigInt(acc.initialBalance));
+  }
+  for (const tx of transactions) {
+    assertSafeInteger(tx.amount, 'Сумма операции');
+    const amt = BigInt(tx.amount);
+    if (tx.type === 'income') {
+      if (balances.has(tx.accountId)) balances.set(tx.accountId, balances.get(tx.accountId) + amt);
+    } else if (tx.type === 'expense') {
+      if (balances.has(tx.accountId)) balances.set(tx.accountId, balances.get(tx.accountId) - amt);
+    } else if (tx.type === 'transfer') {
+      if (balances.has(tx.accountId)) balances.set(tx.accountId, balances.get(tx.accountId) - amt);
+      if (balances.has(tx.toAccountId)) balances.set(tx.toAccountId, balances.get(tx.toAccountId) + amt);
+    }
+  }
+  const result = new Map();
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+  const minSafe = BigInt(Number.MIN_SAFE_INTEGER);
+  for (const [id, bigBal] of balances.entries()) {
+    if (bigBal > maxSafe || bigBal < minSafe) {
+      throw new RangeError('Переполнение безопасного диапазона целых чисел при расчёте баланса');
+    }
+    result.set(id, Number(bigBal));
+  }
+  return result;
+}
+
 export function computeTotalBalance(accounts, transactions, { includeArchived = false } = {}) {
+  const map = computeAllAccountBalances(accounts, transactions);
   const balances = [];
   for (const acc of accounts) {
     if (!includeArchived && acc.archived) continue;
-    balances.push(computeAccountMetrics(acc, transactions).currentBalance);
+    balances.push(map.get(acc.id) ?? 0);
   }
   return safeSum(balances);
 }
 
 export function computeSavingsBalance(accounts, transactions) {
+  const map = computeAllAccountBalances(accounts, transactions);
   const balances = [];
   for (const acc of accounts) {
     if (acc.archived || acc.type !== 'savings') continue;
-    balances.push(computeAccountMetrics(acc, transactions).currentBalance);
+    balances.push(map.get(acc.id) ?? 0);
   }
   return safeSum(balances);
 }
@@ -158,14 +204,158 @@ export function getAccountDependencies(state, accountId) {
   const txCount = state.transactions.filter(
     (tx) => tx.accountId === accountId || tx.toAccountId === accountId,
   ).length;
-  const goalCount = state.goals.filter((g) => g.linkedAccountId === accountId).length;
-  const recurringCount = state.recurring.filter((r) => r.accountId === accountId).length;
+  const activeGoals = state.goals.filter((g) => g.linkedAccountId === accountId);
+  const allRecurring = state.recurring.filter((r) => r.accountId === accountId);
+  const activeRecurring = allRecurring.filter((r) => r.active);
+  const pausedRecurring = allRecurring.filter((r) => !r.active);
+  const goalCount = activeGoals.length;
+  const recurringCount = allRecurring.length;
   return {
     txCount,
     goalCount,
     recurringCount,
+    activeGoals,
+    activeRecurring,
+    pausedRecurring,
+    hasActiveDependencies: activeGoals.length > 0 || activeRecurring.length > 0,
     hasDependencies: txCount > 0 || goalCount > 0 || recurringCount > 0,
   };
+}
+
+export function resolveAccountDependencies(state, accountId, { goals = [], recurring = [] } = {}) {
+  const source = state.accounts.find((a) => a.id === accountId);
+  if (!source) {
+    throw new Error('Счёт не найден');
+  }
+
+  const activeTargetIds = new Set(
+    state.accounts.filter((a) => !a.archived && a.id !== accountId).map((a) => a.id),
+  );
+
+  const goalActions = new Map(goals.map((item) => [item.goalId, item]));
+  const recurringActions = new Map(recurring.map((item) => [item.recurringId, item]));
+
+  const detachedTxIds = new Set();
+
+  const nextGoals = state.goals.map((goal) => {
+    const act = goalActions.get(goal.id);
+    if (!act || goal.linkedAccountId !== accountId) return goal;
+    if (act.action !== 'transfer' && act.action !== 'unlink') {
+      throw new Error(`Выберите действие для цели «${goal.name}»`);
+    }
+    if (act.action === 'transfer' && (!act.targetAccountId || !activeTargetIds.has(act.targetAccountId))) {
+      throw new Error(`Выберите действующий счёт для переноса цели «${goal.name}»`);
+    }
+
+    // Freeze live transfers from the archived account with their signed amounts before changing linkedAccountId.
+    const existingMerged = goal.mergedTransfers || [];
+    const existingMergedIds = new Set(existingMerged.map((t) => t.id));
+    const snapshotted = [];
+    for (const tx of state.transactions) {
+      if (tx.goalId !== goal.id || tx.type !== 'transfer') continue;
+      if (tx.toAccountId === accountId || tx.accountId === accountId) {
+        detachedTxIds.add(tx.id);
+        if (!existingMergedIds.has(tx.id)) {
+          snapshotted.push({
+            id: tx.id,
+            amount: tx.toAccountId === accountId ? tx.amount : -tx.amount,
+            date: tx.date,
+            comment: tx.comment || '',
+          });
+        }
+      }
+    }
+
+    const combinedMerged = [...existingMerged, ...snapshotted];
+    const nextLinkedId = act.action === 'transfer' ? act.targetAccountId : null;
+    const next = { ...goal, linkedAccountId: nextLinkedId };
+    const historyAction = act.mergedTransfersAction || 'preserve';
+
+    if (combinedMerged.length > 0) {
+      if (historyAction === 'clear') {
+        delete next.mergedTransfers;
+      } else if (historyAction === 'keep_manual') {
+        let netMerged = 0;
+        for (const t of combinedMerged) netMerged = safeAdd(netMerged, t.amount);
+        if (!nextLinkedId && netMerged > 0) {
+          const entry = {
+            id: generateId('gc_merged'),
+            amount: netMerged,
+            date: act.date || combinedMerged[0].date,
+            comment: 'Перенесено из объединённых счетов',
+          };
+          next.manualContributions = [entry, ...(goal.manualContributions || [])];
+        } else {
+          next.initialSaved = Math.max(0, safeAdd(goal.initialSaved, netMerged));
+        }
+        delete next.mergedTransfers;
+      } else {
+        next.mergedTransfers = combinedMerged;
+      }
+    }
+
+    return next;
+  });
+
+  const nextTransactions = detachedTxIds.size > 0
+    ? state.transactions.map((tx) => (detachedTxIds.has(tx.id) ? { ...tx, goalId: null } : tx))
+    : state.transactions;
+
+  const nextRecurring = state.recurring.map((rec) => {
+    const act = recurringActions.get(rec.id);
+    if (!act || rec.accountId !== accountId) return rec;
+    if (act.action === 'transfer') {
+      if (!act.targetAccountId || !activeTargetIds.has(act.targetAccountId)) {
+        throw new Error(`Выберите действующий счёт для регулярного платежа «${rec.title}»`);
+      }
+      return { ...rec, accountId: act.targetAccountId };
+    }
+    if (act.action === 'pause') {
+      return { ...rec, active: false };
+    }
+    throw new Error(`Выберите действие для регулярного платежа «${rec.title}»`);
+  });
+
+  return {
+    state: {
+      ...state,
+      transactions: nextTransactions,
+      goals: nextGoals,
+      recurring: nextRecurring,
+    },
+  };
+}
+
+export function archiveAccount(state, accountId) {
+  const source = state.accounts.find((a) => a.id === accountId);
+  if (!source) {
+    throw new Error('Счёт не найден');
+  }
+  const deps = getAccountDependencies(state, accountId);
+  if (deps.hasActiveDependencies) {
+    const err = new Error('Нельзя архивировать счёт: к нему привязаны активные цели или регулярные платежи. Перенесите, приостановите или отвяжите их перед архивацией.');
+    err.code = 'ACCOUNT_HAS_ACTIVE_DEPENDENCIES';
+    err.dependencies = deps;
+    throw err;
+  }
+  const accounts = state.accounts.map((a) =>
+    (a.id === accountId ? { ...a, archived: true } : a),
+  );
+  return { state: { ...state, accounts }, account: accounts.find((a) => a.id === accountId), action: 'archived' };
+}
+
+export function restoreAccount(state, accountId) {
+  const source = state.accounts.find((a) => a.id === accountId);
+  if (!source) {
+    throw new Error('Счёт не найден');
+  }
+  if (!source.archived) {
+    return { state, account: source, action: 'already_active' };
+  }
+  const accounts = state.accounts.map((a) =>
+    (a.id === accountId ? { ...a, archived: false } : a),
+  );
+  return { state: { ...state, accounts }, account: accounts.find((a) => a.id === accountId), action: 'restored' };
 }
 
 export function deleteOrResolveAccount(state, accountId, resolution = null) {
@@ -177,10 +367,7 @@ export function deleteOrResolveAccount(state, accountId, resolution = null) {
   const deps = getAccountDependencies(state, accountId);
 
   if (resolution?.mode === 'archive') {
-    const accounts = state.accounts.map((a) =>
-      (a.id === accountId ? { ...a, archived: true } : a),
-    );
-    return { state: { ...state, accounts }, action: 'archived' };
+    return archiveAccount(state, accountId);
   }
 
   if (deps.hasDependencies) {

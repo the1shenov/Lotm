@@ -1,5 +1,6 @@
 import { suite, test, assert } from './harness.js';
-import { createDefaultState, validateState } from '../js/storage.js';
+import { createDefaultState, migrateState, validateState } from '../js/storage.js';
+import { parseAmountToTyiyn } from '../js/finance.js';
 import { createAccount } from '../js/accounts.js';
 import { createTransaction } from '../js/transactions.js';
 import {
@@ -9,6 +10,7 @@ import {
   previewAndValidateBackup,
   parseCSVText,
   parseFlexibleCSVDate,
+  guessCSVColumnMapping,
   previewBankCSVImport,
   applyBankCSVImport,
 } from '../js/import-export.js';
@@ -224,5 +226,108 @@ suite('CSV — strict dates', () => {
     }
     assert.deepEqual(parseFlexibleCSVDate(' 2026-12-06T09:10:59 '), { date: '2026-12-06', time: '09:10' });
     assert.deepEqual(parseFlexibleCSVDate('6/12/2026 0:05'), { date: '2026-12-06', time: '00:05' });
+    assert.deepEqual(parseFlexibleCSVDate('2026-12-06T09:10:59.123Z'), { date: '2026-12-06', time: '09:10' });
+  });
+
+  test('supports occurrence-aware CSV dedup, extended bank amount formats, word-boundary сом, leading zeros, and prototype hygiene', () => {
+    let state = seedImportExportState();
+    const accId = state.accounts[0].id;
+    const mapping = {
+      dateCol: 0,
+      amountCol: 1,
+      commentCol: 2,
+      targetAccountId: accId,
+      deduplicateWithinFile: false,
+    };
+    const sameDayRow = ['2026-12-04', '-1 500,00 сом.', 'Проезд'];
+    const preview = previewBankCSVImport([sameDayRow, sameDayRow, ['2026-12-04', '1,234.56', 'Пополнение']], mapping, state);
+    assert.equal(preview.errorCount, 0);
+    assert.equal(preview.duplicateCount, 0);
+    assert.equal(preview.items[0].txDraft.amount, 150000);
+    assert.equal(preview.items[2].txDraft.amount, 123456);
+
+    const first = applyBankCSVImport(state, preview.items, { skipDuplicates: true, deduplicateWithinFile: false });
+    assert.equal(first.importedCount, 3);
+    // Re-importing the exact same CSV now detects both occurrences as existing duplicates
+    const secondPreview = previewBankCSVImport([sameDayRow, sameDayRow], mapping, first.state);
+    assert.equal(secondPreview.duplicateCount, 2);
+    assert.equal(secondPreview.items[0].duplicateSource, 'existing');
+    assert.equal(secondPreview.items[1].duplicateSource, 'existing');
+
+    // Leading sign before currency symbol ("-$100.00") and no false match on "Весомый" in USD profile
+    const usdState = { ...state, settings: { ...state.settings, currencyCode: 'USD', currencySymbol: '$' } };
+    const usdPreview = previewBankCSVImport(
+      [['2026-12-04', '-$100.00', 'Coffee']],
+      { dateCol: 0, amountCol: 1, commentCol: 2, targetAccountId: accId, headers: ['Дата', 'Весомый расход', 'Комментарий'] },
+      usdState,
+    );
+    assert.equal(usdPreview.errorCount, 0);
+    assert.equal(usdPreview.items[0].txDraft.amount, 10000);
+    assert.equal(usdPreview.items[0].txDraft.type, 'expense');
+
+    // Leading zeros allowed in parseAmountToTyiyn
+    assert.equal(parseAmountToTyiyn('0000000000001'), 100);
+
+    // Prototype hygiene in migrateState
+    const rawWithProto = JSON.parse('{"schemaVersion":2,"settings":{},"accounts":[],"categories":[],"transactions":[],"budgets":{"__proto__":{"overallLimit":999},"2026-12":{"overallLimit":1000,"categoryLimits":{"constructor":500}}},"goals":[],"recurring":[]}');
+    const migrated = migrateState(rawWithProto);
+    assert.equal(Object.hasOwn(migrated.budgets, '__proto__'), false);
+    assert.equal(Object.hasOwn(migrated.budgets['2026-12'].categoryLimits, 'constructor'), false);
+  });
+
+  test('recognizes Russian Дебет/Кредит CSV headers, rejects negative credit, validates currency code/symbol consistency, and batch-imports cleanly', () => {
+    const state = seedImportExportState();
+    const accId = state.accounts[0].id;
+
+    // P1-03: Russian Дебет / Кредит detected without silent amountCol fallback
+    const csv = 'Дата;Дебет;Кредит\n06.12.2026;20;0\n06.12.2026;0;30\n';
+    const parsed = parseCSVText(csv);
+    const guess = guessCSVColumnMapping(parsed.headers);
+    assert.equal(guess.amountCol, -1);
+    assert.equal(guess.debitCol, 1);
+    assert.equal(guess.creditCol, 2);
+
+    const preview = previewBankCSVImport(parsed.rows, { ...guess, headers: parsed.headers, targetAccountId: accId }, state);
+    assert.equal(preview.errorCount, 0);
+    assert.equal(preview.items[0].txDraft.type, 'expense');
+    assert.equal(preview.items[0].txDraft.amount, 2000);
+    assert.equal(preview.items[1].txDraft.type, 'income');
+    assert.equal(preview.items[1].txDraft.amount, 3000);
+
+    // P2-05: Negative credit in split columns must be flagged as an error (not silently converted to income)
+    const negCredit = previewBankCSVImport(
+      [['06.12.2026', '', '-12']],
+      { dateCol: 0, amountCol: -1, debitCol: 1, creditCol: 2, targetAccountId: accId },
+      state,
+    );
+    assert.equal(negCredit.errorCount, 1);
+    assert.match(negCredit.items[0].error, /кредита/i);
+
+    // P1-04: Mismatched currencyCode/currencySymbol rejected on backup restore; v1 with only USD derives '$'
+    const mismatched = createBackupPayload(state);
+    mismatched.data.settings.currencyCode = 'USD';
+    mismatched.data.settings.currencySymbol = 'сом';
+    assert.equal(previewAndValidateBackup(JSON.stringify(mismatched)).valid, false);
+
+    const v1Usd = {
+      schemaVersion: 1,
+      settings: { currencyCode: 'USD' },
+      accounts: state.accounts,
+      categories: state.categories,
+      transactions: state.transactions,
+    };
+    const v1Preview = previewAndValidateBackup(JSON.stringify(v1Usd));
+    assert.equal(v1Preview.valid, true);
+    assert.equal(v1Preview.migratedState.settings.currencyCode, 'USD');
+    assert.equal(v1Preview.migratedState.settings.currencySymbol, '$');
+
+    // P2-12: Batch import preserves order and imports 200 rows cleanly in O(N)
+    const manyRows = Array.from({ length: 200 }, (_, i) => [
+      '2026-12-06', `-${i + 1}`, `Покупка #${i + 1}`,
+    ]);
+    const bigPreview = previewBankCSVImport(manyRows, { dateCol: 0, amountCol: 1, commentCol: 2, targetAccountId: accId }, state);
+    const bigApplied = applyBankCSVImport(state, bigPreview.items, { skipDuplicates: true });
+    assert.equal(bigApplied.importedCount, 200);
+    assert.equal(bigApplied.state.transactions[0].comment, 'Покупка #200');
   });
 });

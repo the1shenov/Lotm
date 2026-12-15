@@ -9,9 +9,10 @@ import {
 import {
   SCHEMA_VERSION,
   migrateState,
+  validatePreMigrationStructure,
   validateState,
 } from './storage.js';
-import { createTransaction, sortTransactionsNewestFirst } from './transactions.js';
+import { createTransactionsBatch, sortTransactionsNewestFirst } from './transactions.js';
 
 export function sanitizeCSVFormulaCell(value) {
   if (value === null || value === undefined) return '';
@@ -169,29 +170,7 @@ export function previewAndValidateBackup(jsonString) {
       const original = validateState(candidateData);
       if (!original.valid) throw new Error(original.errors[0]);
     } else {
-      for (const field of ['categories', 'goals', 'recurring']) {
-        if (field in candidateData && !Array.isArray(candidateData[field])) {
-          throw new Error(`Некорректный раздел: ${field}`);
-        }
-      }
-      for (const field of ['settings', 'budgets']) {
-        if (field in candidateData && (!candidateData[field] ||
-            typeof candidateData[field] !== 'object' || Array.isArray(candidateData[field]))) {
-          throw new Error(`Некорректный раздел: ${field}`);
-        }
-      }
-      for (const goal of candidateData.goals || []) {
-        if (goal && 'manualContributions' in goal && !Array.isArray(goal.manualContributions)) {
-          throw new Error('Некорректная история пополнений');
-        }
-      }
-      for (const budget of Object.values(candidateData.budgets || {})) {
-        if (!budget || typeof budget !== 'object' || Array.isArray(budget) ||
-            ('categoryLimits' in budget && (!budget.categoryLimits ||
-              typeof budget.categoryLimits !== 'object' || Array.isArray(budget.categoryLimits)))) {
-          throw new Error('Некорректный бюджет');
-        }
-      }
+      validatePreMigrationStructure(candidateData);
     }
     const createdAt = typeof parsed.createdAt === 'string' ? parsed.createdAt : '';
     const migrated = migrateState(candidateData);
@@ -256,7 +235,7 @@ function splitCSVRecords(text, delimiter) {
       continue;
     }
 
-    if (ch === '"') {
+    if (ch === '"' && cell.length === 0) {
       inQuotes = true;
     } else if (ch === delimiter) {
       row.push(cell);
@@ -337,7 +316,7 @@ export function parseFlexibleCSVDate(raw) {
   const str = String(raw || '').trim();
   if (!str) return null;
 
-  const match = /^(?:(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})|(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}))(?:(?:T|\s+)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?)?$/u.exec(str);
+  const match = /^(?:(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})|(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}))(?:(?:T|\s+)([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/u.exec(str);
   if (!match) return null;
   const [, y, m, d, day, month, year, hour, minute] = match;
   const date = [y || year, (m || month).padStart(2, '0'), (d || day).padStart(2, '0')].join('-');
@@ -354,8 +333,8 @@ export function guessCSVColumnMapping(headers) {
     timeCol: findCol(['время', 'time']),
     currencyCol: findCol(['валюта', 'currency']),
     amountCol: findCol(['сумма', 'amount', 'итого', 'sum']),
-    debitCol: findCol(['расход', 'списание', 'debit']),
-    creditCol: findCol(['приход', 'поступление', 'доход', 'credit']),
+    debitCol: findCol(['дебет', 'расход', 'списание', 'debit']),
+    creditCol: findCol(['кредит', 'приход', 'поступление', 'доход', 'зачисление', 'credit']),
     typeCol: findCol(['тип', 'вид', 'операция', 'type']),
     categoryCol: findCol(['категория', 'category']),
     commentCol: findCol(['комментар', 'описание', 'назначение', 'детали', 'comment', 'desc']),
@@ -375,26 +354,74 @@ function resolveTypeHint(rawType) {
 }
 
 const currencyCodes = new Map([
-  ['сом', 'KGS'], ['₽', 'RUB'], ['$', 'USD'], ['€', 'EUR'], ['₸', 'KZT'],
+  ['сом', 'KGS'], ['сом.', 'KGS'], ['₽', 'RUB'], ['$', 'USD'], ['€', 'EUR'], ['₸', 'KZT'],
 ]);
 
 function checkCurrency(label, currency) {
-  const code = currencyCodes.get(label.toLowerCase()) || label.toUpperCase();
+  const normalized = label.replace(/\.$/, '');
+  const code = currencyCodes.get(normalized.toLowerCase()) || normalized.toUpperCase();
   if (code !== currency) throw new Error(`Валюта ${label} отличается от ${currency}`);
 }
 
 function currencyLabels(value) {
-  return String(value ?? '').match(/\b(?:KGS|USD|EUR|RUB|GBP|KZT|CNY)\b|[€₽$₸]|сом/giu) || [];
+  const str = String(value ?? '');
+  const out = [];
+  const re = /\b(?:KGS|USD|EUR|RUB|GBP|KZT|CNY)\b|[€₽$₸]|(?<![\p{L}])сом\.?(?![\p{L}])/giu;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    out.push(m[0].replace(/\.$/, ''));
+  }
+  return out;
+}
+
+function normalizeThousandsGrouping(text) {
+  // Strict whitespace/apostrophe thousands grouping: reject irregular spaces like "1 2 3".
+  if (/[\s\u00A0\u202F']/.test(text)) {
+    if (!/^[+-]?\d{1,3}(?:[\s\u00A0\u202F']\d{3})+(?:[.,]\d{1,2})?$/.test(text)) {
+      throw new Error('Некорректная группировка разрядов в сумме');
+    }
+    return text.replace(/[\s\u00A0\u202F']/g, '');
+  }
+  // US/Excel grouping with explicit decimal dot ("1,234.56") or 2+ comma groups ("1,234,567")
+  if (/^[+-]?\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(text) || /^[+-]?\d{1,3}(?:,\d{3}){2,}$/.test(text)) {
+    return text.replace(/,/g, '');
+  }
+  // European grouping with explicit decimal comma ("1.234,56") or 2+ dot groups ("1.234.567")
+  if (/^[+-]?\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(text) || /^[+-]?\d{1,3}(?:\.\d{3}){2,}$/.test(text)) {
+    return text.replace(/\./g, '').replace(',', '.');
+  }
+  // Ambiguous single-separator 3-digit strings like "1.234" or "1,234" are left untouched
+  // so parseAmountToTyiyn rejects >2 decimal digits instead of silently multiplying by 1000.
+  return text;
 }
 
 function readBankAmount(raw, currency, allowZero) {
-  let text = String(raw ?? '').trim();
-  const label = text.match(/^[a-zа-яё₽$€₸]+|[a-zа-яё₽$€₸]+$/iu);
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) throw new Error('Некорректный формат суммы');
+    return {
+      amount: parseAmountToTyiyn(String(raw), { allowZero, allowNegative: true }),
+      explicitPlus: false,
+    };
+  }
+  let text = String(raw ?? '').trim().replace(/^\u2212/u, '-');
+  let leadingSign = '';
+  const signPrefix = /^([+-])\s*/.exec(text);
+  if (signPrefix) {
+    leadingSign = signPrefix[1];
+    text = text.slice(signPrefix[0].length);
+  }
+  const label = text.match(/^(?:[a-zа-яё]{2,5}\.?|[₽$€₸])|(?:[a-zа-яё]{2,5}\.?|[₽$€₸])$/iu);
   if (label) {
     checkCurrency(label[0], currency);
     text = text.replace(label[0], '').trim();
   }
-  return { amount: parseAmountToTyiyn(text, { allowZero, allowNegative: true }), explicitPlus: text.startsWith('+') };
+  if (leadingSign) {
+    if (/^[+-]/.test(text)) throw new Error('Некорректный формат суммы');
+    text = `${leadingSign}${text}`;
+  }
+  const explicitPlus = text.startsWith('+');
+  const normalized = normalizeThousandsGrouping(text);
+  return { amount: parseAmountToTyiyn(normalized, { allowZero, allowNegative: true }), explicitPlus };
 }
 
 function duplicateKey(tx) {
@@ -419,8 +446,27 @@ export function previewBankCSVImport(rows, mapping, state) {
     catLookup.set(`${cat.type}:${cat.name.trim().toLowerCase()}`, cat.id);
   }
 
-  const seen = new Set(state.transactions.map(duplicateKey));
+  const existingCounts = new Map();
+  for (const tx of state.transactions) {
+    const key = duplicateKey(tx);
+    existingCounts.set(key, (existingCounts.get(key) || 0) + 1);
+  }
+  const seenInFile = new Set();
+  const deduplicateWithinFile = mapping?.deduplicateWithinFile !== false;
   const currency = state.settings.currencyCode;
+
+  let headerCurrencyError = null;
+  try {
+    for (const col of mapping.amountCol >= 0 ? [mapping.amountCol] : [mapping.debitCol, mapping.creditCol]) {
+      const header = mapping.headers?.[col] || '';
+      for (const label of currencyLabels(header)) {
+        checkCurrency(label, currency);
+      }
+    }
+  } catch (err) {
+    headerCurrencyError = err.message;
+  }
+
   const items = [];
   let validCount = 0;
   let errorCount = 0;
@@ -437,11 +483,8 @@ export function previewBankCSVImport(rows, mapping, state) {
         throw new Error(`Некорректная дата: «${String(rawDate || '').trim()}»`);
       }
 
-      for (const col of mapping.amountCol >= 0 ? [mapping.amountCol] : [mapping.debitCol, mapping.creditCol]) {
-        const header = mapping.headers?.[col] || '';
-        for (const label of currencyLabels(header)) {
-          checkCurrency(label, currency);
-        }
+      if (headerCurrencyError) {
+        throw new Error(headerCurrencyError);
       }
       const currencyCell = mapping.currencyCol >= 0 ? String(row[mapping.currencyCol] ?? '').trim() : '';
       if (currencyCell) checkCurrency(currencyCell, currency);
@@ -468,10 +511,17 @@ export function previewBankCSVImport(rows, mapping, state) {
         if (!hasDebit && !hasCredit) {
           throw new Error('Не выбрана колонка суммы или расхода/прихода');
         }
-        const debitRaw = hasDebit ? String(row[mapping.debitCol] || '').trim() : '';
-        const creditRaw = hasCredit ? String(row[mapping.creditCol] || '').trim() : '';
-        const debitVal = debitRaw ? Math.abs(readBankAmount(debitRaw, currency, true).amount) : 0;
-        const creditVal = creditRaw ? Math.abs(readBankAmount(creditRaw, currency, true).amount) : 0;
+        const debitCell = hasDebit ? row[mapping.debitCol] : '';
+        const creditCell = hasCredit ? row[mapping.creditCol] : '';
+        const hasDebitValue = typeof debitCell === 'number' || String(debitCell ?? '').trim() !== '';
+        const hasCreditValue = typeof creditCell === 'number' || String(creditCell ?? '').trim() !== '';
+        const debitSigned = hasDebitValue ? readBankAmount(debitCell, currency, true).amount : 0;
+        const creditSigned = hasCreditValue ? readBankAmount(creditCell, currency, true).amount : 0;
+        if (creditSigned < 0) {
+          throw new Error('Отрицательное значение в колонке кредита (возможно сторно/возврат) — проверьте строку вручную');
+        }
+        const debitVal = Math.abs(debitSigned);
+        const creditVal = creditSigned;
 
         if (debitVal > 0 && creditVal === 0) {
           txType = 'expense';
@@ -493,8 +543,18 @@ export function previewBankCSVImport(rows, mapping, state) {
 
       if (typeHint && txType !== typeHint) throw new Error('Тип противоречит направлению операции');
       const key = duplicateKey({ accountId: targetAccountId, type: txType, ...parsedDate, amount: amountTyiyn, comment });
-      const isDuplicate = seen.has(key);
-      seen.add(key);
+      const remainingExisting = existingCounts.get(key) || 0;
+      let isDuplicate = false;
+      let duplicateSource = null;
+      if (remainingExisting > 0) {
+        existingCounts.set(key, remainingExisting - 1);
+        isDuplicate = true;
+        duplicateSource = 'existing';
+      } else if (deduplicateWithinFile && seenInFile.has(key)) {
+        isDuplicate = true;
+        duplicateSource = 'file';
+      }
+      seenInFile.add(key);
 
       if (isDuplicate) duplicateCount += 1;
       validCount += 1;
@@ -504,6 +564,7 @@ export function previewBankCSVImport(rows, mapping, state) {
         valid: true,
         error: null,
         isDuplicate,
+        duplicateSource,
         txDraft: {
           type: txType,
           amount: amountTyiyn,
@@ -521,6 +582,7 @@ export function previewBankCSVImport(rows, mapping, state) {
         valid: false,
         error: err.message || 'Ошибка разбора строки',
         isDuplicate: false,
+        duplicateSource: null,
         txDraft: null,
       });
     }
@@ -534,10 +596,14 @@ export function previewBankCSVImport(rows, mapping, state) {
   };
 }
 
-export function applyBankCSVImport(state, previewItems, { skipDuplicates = true } = {}) {
-  const seen = new Set(state.transactions.map(duplicateKey));
-  let nextState = state;
-  let importedCount = 0;
+export function applyBankCSVImport(state, previewItems, { skipDuplicates = true, deduplicateWithinFile = true } = {}) {
+  const existingCounts = new Map();
+  for (const tx of state.transactions) {
+    const key = duplicateKey(tx);
+    existingCounts.set(key, (existingCounts.get(key) || 0) + 1);
+  }
+  const seenInFile = new Set();
+  const draftsToCreate = [];
   let skippedDuplicates = 0;
   let skippedErrors = 0;
 
@@ -547,19 +613,26 @@ export function applyBankCSVImport(state, previewItems, { skipDuplicates = true 
       continue;
     }
     const key = duplicateKey(item.txDraft);
-    if (skipDuplicates && seen.has(key)) {
+    const remainingExisting = existingCounts.get(key) || 0;
+    if (skipDuplicates && remainingExisting > 0) {
+      existingCounts.set(key, remainingExisting - 1);
+      if (deduplicateWithinFile) seenInFile.add(key);
       skippedDuplicates += 1;
       continue;
     }
-    const res = createTransaction(nextState, item.txDraft);
-    seen.add(key);
-    nextState = res.state;
-    importedCount += 1;
+    if (skipDuplicates && deduplicateWithinFile && seenInFile.has(key)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    seenInFile.add(key);
+    draftsToCreate.push(item.txDraft);
   }
 
+  const batch = createTransactionsBatch(state, draftsToCreate);
+
   return {
-    state: nextState,
-    importedCount,
+    state: batch.state,
+    importedCount: batch.transactions.length,
     skippedDuplicates,
     skippedErrors,
   };

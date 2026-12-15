@@ -95,25 +95,43 @@ export const assert = {
   },
 };
 
+class SkipTestError extends Error {
+  constructor(reason = 'Skipped') {
+    super(reason);
+    this.isSkip = true;
+  }
+}
+
+export function skip(reason = 'Skipped') {
+  throw new SkipTestError(reason);
+}
+
 export async function runAll() {
   const results = [];
   let passed = 0;
   let failed = 0;
+  let skipped = 0;
 
   for (const item of registeredTests) {
     try {
       await item.fn();
       passed += 1;
-      results.push({ suiteName: item.suiteName, name: item.name, ok: true, error: null });
+      results.push({ suiteName: item.suiteName, name: item.name, ok: true, skipped: false, error: null });
     } catch (err) {
-      failed += 1;
-      results.push({ suiteName: item.suiteName, name: item.name, ok: false, error: err });
+      if (err?.isSkip) {
+        skipped += 1;
+        results.push({ suiteName: item.suiteName, name: item.name, ok: true, skipped: true, reason: err.message, error: null });
+      } else {
+        failed += 1;
+        results.push({ suiteName: item.suiteName, name: item.name, ok: false, skipped: false, error: err });
+      }
     }
   }
 
   return {
     passed,
     failed,
+    skipped,
     total: registeredTests.length,
     results,
   };

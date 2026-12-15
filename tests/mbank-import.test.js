@@ -1,5 +1,5 @@
 import { suite, test, assert } from './harness.js';
-import { parseMBankWorkbook } from '../js/mbank-workbook.js';
+import { parseMBankWorkbook, assertSafeXlsxZip } from '../js/mbank-workbook.js';
 import { previewMBankImport, applyMBankImport } from '../js/import-export.js';
 import { createDefaultState, validateState } from '../js/storage.js';
 import { createAccount } from '../js/accounts.js';
@@ -145,5 +145,92 @@ suite('Импорт MBank', () => {
     assert.equal(preview([SHOP], state, id, { closing: 'ошибка' }).reconciliation.status, 'invalid');
     assert.throws(() => preview([SHOP], state, id, { currency: 'USD' }), /отличается/);
     assert.throws(() => parseMBankWorkbook(new Uint8Array([1, 2, 3]), XLSX), /не похож/);
+  });
+
+  test('игнорирует служебную строку с датой после футера, поддерживает (-17,00) и блокирует ZIP-бомбу', () => {
+    const { state, id } = ledger();
+    // Row with date only after footer ("Итого") must not inflate errorCount
+    const workbook = XLSX.utils.book_new();
+    const rows = [
+      ['Валюта: KGS'],
+      HEADER,
+      ['03.12.2026 09:10', 'Магазин', '(-17,00)', '0,00', 'QR'],
+      ['Итого:', null, '17,00', '0,00'],
+      ['Средства на начало периода:', null, '100,00'],
+      ['Средства на конец периода:', null, '83,00'],
+      ['04.12.2026', 'Дата формирования выписки', null, null, null],
+    ];
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Выписка');
+    const bytes = new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx' }));
+    const parsed = parseMBankWorkbook(bytes, XLSX);
+    assert.equal(parsed.operations.length, 1);
+    const p = previewMBankImport(parsed, id, state);
+    assert.equal(p.errorCount, 0);
+    assert.equal(p.items[0].txDraft.amount, 1700);
+    assert.equal(p.reconciliation.status, 'matched');
+
+    // Synthetic ZIP header claiming >50 MiB uncompressed entry is rejected before XLSX.read
+    const fakeZip = new Uint8Array(100);
+    const dv = new DataView(fakeZip.buffer);
+    dv.setUint32(0, 0x04034b50, true); // Local file header signature
+    // Central directory header at offset 30 (46 bytes)
+    dv.setUint32(30, 0x02014b50, true);
+    dv.setUint32(30 + 24, 60 * 1024 * 1024, true); // 60 MiB uncompressed
+    // EOCD at offset 76 (22 bytes)
+    dv.setUint32(76, 0x06054b50, true);
+    dv.setUint16(76 + 10, 1, true); // 1 entry
+    dv.setUint32(76 + 12, 46, true); // CD size
+    dv.setUint32(76 + 16, 30, true); // CD offset
+    assert.throws(() => assertSafeXlsxZip(fakeZip), /лимит|превышает/);
+  });
+
+  test('отклоняет числовые суммы с >2 знаками (1.234), неверную группировку ("1 2 3") и два валютных блока на одном листе', () => {
+    const { state, id } = ledger();
+    // P1-01: numeric cell 1.234 must be rejected (NOT turned into 123400 tyiyn)
+    const numPrecision = preview([['03.12.2026 09:10', 'Магазин', 1.234, 0, 'Оплата']], state, id);
+    assert.equal(numPrecision.errorCount, 1);
+    assert.equal(numPrecision.validCount, 0);
+
+    // P1-01: ambiguous text "1.234" and irregular spacing "1 2 3" must also be rejected
+    const badText = preview([
+      ['03.12.2026 09:10', 'Магазин', '1.234', '0', 'Оплата'],
+      ['03.12.2026 09:11', 'Магазин', '1 2 3', '0', 'Оплата'],
+    ], state, id);
+    assert.equal(badText.errorCount, 2);
+    assert.equal(badText.validCount, 0);
+
+    // P1-02: two currency blocks on one sheet must throw multi-table error
+    const multiWb = XLSX.utils.book_new();
+    const multiRows = [
+      ['Валюта: KGS'],
+      HEADER,
+      SHOP,
+      ['Средства на конец периода:', null, '83,00'],
+      [],
+      ['Валюта: USD'],
+      HEADER,
+      ['03.12.2026 10:00', 'USD Shop', '10,00', '0,00', 'Card'],
+      ['Средства на конец периода:', null, '90,00'],
+    ];
+    XLSX.utils.book_append_sheet(multiWb, XLSX.utils.aoa_to_sheet(multiRows), 'Выписка');
+    const multiBytes = new Uint8Array(XLSX.write(multiWb, { type: 'array', bookType: 'xlsx' }));
+    assert.throws(() => parseMBankWorkbook(multiBytes, XLSX), /несколько таблиц|валютных блоков/i);
+
+    // Repeated page-break header of the SAME table before footer still succeeds
+    const pagedWb = XLSX.utils.book_new();
+    const pagedRows = [
+      ['Валюта: KGS'],
+      HEADER,
+      SHOP,
+      HEADER,
+      CREDIT,
+      ['Средства на начало периода:', null, '100,00'],
+      ['Средства на конец периода:', null, '133,02'],
+    ];
+    XLSX.utils.book_append_sheet(pagedWb, XLSX.utils.aoa_to_sheet(pagedRows), 'Выписка');
+    const pagedBytes = new Uint8Array(XLSX.write(pagedWb, { type: 'array', bookType: 'xlsx' }));
+    const parsedPaged = parseMBankWorkbook(pagedBytes, XLSX);
+    assert.equal(parsedPaged.operations.length, 2);
+    assert.equal(previewMBankImport(parsedPaged, id, state).reconciliation.status, 'matched');
   });
 });

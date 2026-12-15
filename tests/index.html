@@ -38,6 +38,7 @@
       font-size: 14px;
     }
     .badge-pass { color: #5DD6A0; font-weight: 700; }
+    .badge-skip { color: #F5B942; font-weight: 700; }
     .badge-fail { color: #FF777F; font-weight: 700; }
     pre {
       margin: 8px 0 0;
@@ -61,18 +62,21 @@
     import { runAll } from './harness.js';
     import './finance.test.js';
     import './storage.test.js';
+    import './android-storage.test.js';
     import './accounts-transactions.test.js';
     import './analytics-budget.test.js';
     import './import-export-security.test.js';
     import './mbank-import.test.js';
+    import './pwa-integrity.test.js';
 
     const summaryEl = document.getElementById('summary');
     const resultsEl = document.getElementById('results');
 
     const summary = await runAll();
-    summaryEl.textContent = `Всего: ${summary.total} · Пройдено: ${summary.passed} · Ошибок: ${summary.failed}`;
+    summaryEl.textContent = `Всего: ${summary.total} · Пройдено: ${summary.passed} · Пропущено: ${summary.skipped} · Ошибок: ${summary.failed}`;
     summaryEl.classList.add(summary.failed === 0 ? 'ok' : 'fail');
     summaryEl.dataset.passed = String(summary.passed);
+    summaryEl.dataset.skipped = String(summary.skipped);
     summaryEl.dataset.failed = String(summary.failed);
     summaryEl.dataset.total = String(summary.total);
 
@@ -82,8 +86,8 @@
       const title = document.createElement('span');
       title.textContent = `${r.suiteName} :: ${r.name}`;
       const badge = document.createElement('span');
-      badge.className = r.ok ? 'badge-pass' : 'badge-fail';
-      badge.textContent = r.ok ? 'PASS' : 'FAIL';
+      badge.className = r.skipped ? 'badge-skip' : (r.ok ? 'badge-pass' : 'badge-fail');
+      badge.textContent = r.skipped ? 'SKIP' : (r.ok ? 'PASS' : 'FAIL');
       card.appendChild(title);
       card.appendChild(badge);
       resultsEl.appendChild(card);

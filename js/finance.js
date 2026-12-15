@@ -172,7 +172,8 @@ export function parseAmountToTyiyn(raw, { allowZero = false, allowNegative = fal
   }
 
   const signChar = match[1] || '+';
-  const intPart = match[2] || '0';
+  const rawIntPart = match[2] || '0';
+  const intPart = rawIntPart.replace(/^0+/, '') || '0';
   const fracRaw = match[3] !== undefined ? match[3] : (match[4] || '');
 
   if (signChar === '-' && !allowNegative) {
@@ -344,6 +345,25 @@ export function getCurrentLocalYM(now = new Date()) {
   return `${y}-${m}`;
 }
 
+function parseCalendarDateUnbounded(ymd) {
+  if (typeof ymd !== 'string') throw new Error(`Некорректная дата: ${ymd}`);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) throw new Error(`Некорректная дата: ${ymd}`);
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > getDaysInMonth(y, mo)) {
+    throw new Error(`Некорректная дата: ${ymd}`);
+  }
+  return new Date(y, mo - 1, d, 0, 0, 0, 0);
+}
+
+function shiftCalendarDays(ymd, deltaDays) {
+  const dt = parseCalendarDateUnbounded(ymd);
+  dt.setDate(dt.getDate() + deltaDays);
+  return formatLocalDateYMD(dt);
+}
+
 export function addDaysLocal(ymd, deltaDays) {
   const dt = parseLocalDate(ymd);
   dt.setDate(dt.getDate() + deltaDays);
@@ -351,8 +371,8 @@ export function addDaysLocal(ymd, deltaDays) {
 }
 
 export function diffDaysLocal(startYMD, endYMD) {
-  const a = parseLocalDate(startYMD);
-  const b = parseLocalDate(endYMD);
+  const a = parseCalendarDateUnbounded(startYMD);
+  const b = parseCalendarDateUnbounded(endYMD);
   const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
   const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
   return Math.round((utcB - utcA) / 86_400_000);
@@ -405,7 +425,7 @@ export function enumerateDatesInRange(startYMD, endYMD) {
   const total = diffDaysLocal(startYMD, endYMD);
   const list = [];
   for (let i = 0; i <= total; i += 1) {
-    list.push(addDaysLocal(startYMD, i));
+    list.push(shiftCalendarDays(startYMD, i));
   }
   return list;
 }
@@ -446,8 +466,8 @@ export function getPeriodBounds({
   if (mode === 'week') {
     const ref = isValidLocalDate(anchorDate) ? anchorDate : getTodayLocalYMD();
     const offset = getWeekdayIndex(ref, firstDayOfWeek);
-    const start = addDaysLocal(ref, -offset);
-    const end = addDaysLocal(start, 6);
+    const start = shiftCalendarDays(ref, -offset);
+    const end = shiftCalendarDays(start, 6);
     return {
       mode: 'week',
       startDate: start,
@@ -531,8 +551,8 @@ export function getPeriodBounds({
 
 export function getPreviousPeriodBounds(bounds) {
   if (bounds.mode === 'week') {
-    const prevEnd = addDaysLocal(bounds.startDate, -1);
-    const prevStart = addDaysLocal(prevEnd, -6);
+    const prevEnd = shiftCalendarDays(bounds.startDate, -1);
+    const prevStart = shiftCalendarDays(prevEnd, -6);
     return {
       mode: 'week',
       startDate: prevStart,
@@ -545,6 +565,19 @@ export function getPreviousPeriodBounds(bounds) {
 
   if (bounds.mode === 'month') {
     const prevYM = shiftMonth(bounds.ym || bounds.startDate.slice(0, 7), -1);
+    if (!isValidYearMonth(prevYM)) {
+      const [py, pm] = prevYM.split('-').map(Number);
+      const daysCount = getDaysInMonth(py, pm);
+      return {
+        mode: 'month',
+        ym: prevYM,
+        startDate: `${prevYM}-01`,
+        endDate: `${prevYM}-${String(daysCount).padStart(2, '0')}`,
+        daysCount,
+        firstDayOfWeek: bounds.firstDayOfWeek ?? 1,
+        label: `${MONTH_NAMES_RU[pm - 1]} ${py}`,
+      };
+    }
     return getPeriodBounds({
       mode: 'month',
       ym: prevYM,
@@ -553,6 +586,20 @@ export function getPreviousPeriodBounds(bounds) {
   }
 
   if (bounds.mode === 'quarter') {
+    const startYear = Number(bounds.startDate.slice(0, 4));
+    const startMonth = Number(bounds.startDate.slice(5, 7));
+    if (startYear <= 1970 && startMonth <= 3) {
+      return {
+        mode: 'quarter',
+        year: startYear - 1,
+        quarter: 4,
+        startDate: `${String(startYear - 1).padStart(4, '0')}-10-01`,
+        endDate: `${String(startYear - 1).padStart(4, '0')}-12-31`,
+        daysCount: 92,
+        firstDayOfWeek: bounds.firstDayOfWeek ?? 1,
+        label: `4 квартал ${startYear - 1}`,
+      };
+    }
     const prevAnchor = addDaysLocal(bounds.startDate, -1);
     return getPeriodBounds({
       mode: 'quarter',
@@ -563,6 +610,17 @@ export function getPreviousPeriodBounds(bounds) {
 
   if (bounds.mode === 'year') {
     const prevYear = (bounds.year ?? Number(bounds.startDate.slice(0, 4))) - 1;
+    if (prevYear < 1970) {
+      return {
+        mode: 'year',
+        year: prevYear,
+        startDate: `${String(prevYear).padStart(4, '0')}-01-01`,
+        endDate: `${String(prevYear).padStart(4, '0')}-12-31`,
+        daysCount: isLeapYear(prevYear) ? 366 : 365,
+        firstDayOfWeek: bounds.firstDayOfWeek ?? 1,
+        label: `${prevYear} год`,
+      };
+    }
     return getPeriodBounds({
       mode: 'year',
       anchorDate: `${String(prevYear).padStart(4, '0')}-01-01`,
@@ -570,8 +628,8 @@ export function getPreviousPeriodBounds(bounds) {
     });
   }
 
-  const prevEnd = addDaysLocal(bounds.startDate, -1);
-  const prevStart = addDaysLocal(prevEnd, -(bounds.daysCount - 1));
+  const prevEnd = shiftCalendarDays(bounds.startDate, -1);
+  const prevStart = shiftCalendarDays(prevEnd, -(bounds.daysCount - 1));
   return {
     mode: 'custom',
     startDate: prevStart,

@@ -20,8 +20,10 @@ export function el(tag, props = null, ...children) {
         }
       } else if (key === 'style' && typeof val === 'object') {
         Object.assign(node.style, val);
-      } else if (key.startsWith('on') && typeof val === 'function') {
-        node.addEventListener(key.slice(2).toLowerCase(), val);
+      } else if (key.startsWith('on')) {
+        if (typeof val === 'function') {
+          node.addEventListener(key.slice(2).toLowerCase(), val);
+        }
       } else if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'hidden' || key === 'readOnly') {
         node[key] = Boolean(val);
       } else if (key === 'value') {
@@ -76,25 +78,19 @@ const ICON_SHAPES = {
     ['path', { d: 'M12 5v14' }],
     ['path', { d: 'M5 12h14' }],
   ],
-  add: [
-    ['path', { d: 'M12 5v14' }],
-    ['path', { d: 'M5 12h14' }],
-  ],
-  analytics: [
-    ['path', { d: 'M4 19h16' }],
-    ['path', { d: 'M7 16V9' }],
-    ['path', { d: 'M12 16V5' }],
-    ['path', { d: 'M17 16v-4' }],
-  ],
   target: [
     ['circle', { cx: 12, cy: 12, r: 9 }],
     ['circle', { cx: 12, cy: 12, r: 5 }],
     ['circle', { cx: 12, cy: 12, r: 1.5 }],
   ],
-  planning: [
-    ['circle', { cx: 12, cy: 12, r: 9 }],
-    ['circle', { cx: 12, cy: 12, r: 5 }],
-    ['circle', { cx: 12, cy: 12, r: 1.5 }],
+  lock: [
+    ['rect', { x: 4, y: 11, width: 16, height: 10, rx: 2 }],
+    ['path', { d: 'M8 11V7a4 4 0 0 1 8 0v4' }],
+  ],
+  archive: [
+    ['rect', { x: 3, y: 4, width: 18, height: 4, rx: 1 }],
+    ['path', { d: 'M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8' }],
+    ['path', { d: 'M10 12h4' }],
   ],
   info: [
     ['circle', { cx: 12, cy: 12, r: 9 }],
@@ -298,8 +294,15 @@ export const PICKABLE_COLORS = [
   '#38BDF8', '#C084FC', '#F472B6', '#FB923C', '#94949F',
 ];
 
+const ICON_ALIASES = {
+  add: 'plus',
+  analytics: 'chart',
+  planning: 'target',
+};
+
 export function icon(name, size = 20, className = '') {
-  const shapes = ICON_SHAPES[name] || ICON_SHAPES.dots;
+  const resolved = ICON_ALIASES[name] || name;
+  const shapes = ICON_SHAPES[resolved] || ICON_SHAPES.dots;
   const svg = svgEl('svg', {
     width: size,
     height: size,
@@ -572,18 +575,29 @@ function recoveryFilePicker(content, confirmButton) {
   return el('label', { className: 'stack-xs' }, status, input);
 }
 
+const activeConfirmCleanup = new WeakMap();
+
 // Custom accessible modal dialog (replaces alert/confirm)
 export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'Подтвердить', cancelLabel = 'Отмена', danger = false, extraActions = [], requiredCopy = null }) {
+  const prevCleanup = activeConfirmCleanup.get(rootEl);
+  if (prevCleanup) {
+    prevCleanup(false);
+  }
   return new Promise((resolve) => {
     clearNode(rootEl);
     rootEl.hidden = false;
 
+    let settled = false;
     const close = (result) => {
+      if (settled) return;
+      settled = true;
+      activeConfirmCleanup.delete(rootEl);
       window.removeEventListener('keydown', onKey);
       clearNode(rootEl);
       rootEl.hidden = true;
       resolve(result);
     };
+    activeConfirmCleanup.set(rootEl, close);
 
     const onKey = (e) => {
       if (e.key === 'Escape') close(false);
