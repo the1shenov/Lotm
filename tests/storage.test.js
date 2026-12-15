@@ -406,4 +406,51 @@ suite('Storage — verified recovery and delayed writes', () => {
       assert.equal(loadState(store).state.settings.userName, 'Новый профиль');
     }
   });
+
+  test('triggers recovery for corrupt v1 collections, rejects aggregate overflow, and validates recurring category type', () => {
+    // P1-07: corrupt v1 with transactions as object must trigger recovery backup (not silently turn into [])
+    const store = createMemoryStorage();
+    const brokenV1 = JSON.stringify({
+      schemaVersion: 1,
+      settings: { userName: 'V1' },
+      accounts: [],
+      categories: [],
+      transactions: { bad: true },
+    });
+    store.setItem('pf_data_v1', brokenV1);
+    const loaded = loadState(store);
+    assert.ok(loaded.recoveryNotice);
+    assert.equal(loaded.recoveryRaw, brokenV1);
+    assert.ok(store._keys().some((k) => k.startsWith('pf_corrupted_backup_')));
+
+    // P1-08: 91 transactions of MAX_AMOUNT_TYIYN exceed safe integer aggregate and are rejected by validateState
+    const overflowState = createDefaultState();
+    overflowState.accounts.push({
+      id: 'acc_1', name: 'Test', type: 'cash', initialBalance: 0, color: '#fff', icon: 'wallet', archived: false, createdAt: 1,
+    });
+    for (let i = 0; i < 91; i += 1) {
+      overflowState.transactions.push({
+        id: `tx_${i}`, type: 'expense', amount: 99_999_999_999_900, accountId: 'acc_1',
+        toAccountId: null, categoryId: 'cat_exp_other', date: '2026-12-06', time: '', comment: '',
+        goalId: null, recurringId: null, createdAt: 1, updatedAt: 1,
+      });
+    }
+    const overflowCheck = validateState(overflowState);
+    assert.equal(overflowCheck.valid, false);
+    assert.match(overflowCheck.errors.join(' '), /безопасного диапазона/i);
+
+    // P2-04: recurring income referencing an expense category is rejected by validateState
+    const badRecState = createDefaultState();
+    badRecState.accounts.push({
+      id: 'acc_1', name: 'Test', type: 'cash', initialBalance: 0, color: '#fff', icon: 'wallet', archived: false, createdAt: 1,
+    });
+    badRecState.recurring.push({
+      id: 'rec_1', title: 'Неверный платёж', kind: 'subscription', amount: 1000, type: 'income',
+      categoryId: 'cat_exp_groceries', accountId: 'acc_1', frequency: 'monthly', anchorDay: 5,
+      nextDueDate: '2026-12-05', lastPaidDate: null, active: true, comment: '', createdAt: 1,
+    });
+    const recCheck = validateState(badRecState);
+    assert.equal(recCheck.valid, false);
+    assert.match(recCheck.errors.join(' '), /не соответствует его типу/i);
+  });
 });

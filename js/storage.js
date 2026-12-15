@@ -14,7 +14,35 @@ export const STORAGE_KEY = 'pf_data_v2';
 export const LEGACY_STORAGE_KEY_V1 = 'pf_data_v1';
 export const DEMO_STORAGE_KEY = 'pf_demo_data';
 export const DEMO_FLAG_KEY = 'pf_demo_active';
-const RECOVERY_PREFIX = 'pf_corrupted_backup_';
+export const RECOVERY_PREFIX = 'pf_corrupted_backup_';
+export const ALLOWED_STORAGE_KEYS = new Set([
+  STORAGE_KEY,
+  LEGACY_STORAGE_KEY_V1,
+  DEMO_STORAGE_KEY,
+  DEMO_FLAG_KEY,
+]);
+
+export function isAllowedStorageKey(key) {
+  return typeof key === 'string' && (ALLOWED_STORAGE_KEYS.has(key) || /^pf_corrupted_backup_\d{1,22}$/.test(key));
+}
+
+export const CURRENCY_SYMBOLS = Object.freeze({
+  KGS: 'сом',
+  RUB: '₽',
+  USD: '$',
+  EUR: '€',
+  KZT: '₸',
+});
+
+const SYMBOL_TO_CURRENCY = Object.freeze({
+  сом: 'KGS',
+  '₽': 'RUB',
+  $: 'USD',
+  '€': 'EUR',
+  '₸': 'KZT',
+});
+
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const PRESET_CATEGORIES = [
   // 13 Expense categories
@@ -66,6 +94,7 @@ export function createDefaultState() {
       theme: 'dark',
       animations: true,
       hideAmounts: false,
+      privacyScreen: true,
       recentCategoryIds: [],
     },
     accounts: [],
@@ -85,6 +114,36 @@ function isSafeInt(val) {
   return typeof val === 'number' && Number.isSafeInteger(val);
 }
 
+export function validatePreMigrationStructure(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error('Данные профиля не являются объектом');
+  }
+  for (const field of ['accounts', 'categories', 'transactions', 'goals', 'recurring']) {
+    if (field in raw && raw[field] !== undefined && !Array.isArray(raw[field])) {
+      throw new Error(`Некорректный раздел: ${field}`);
+    }
+  }
+  for (const field of ['settings', 'budgets']) {
+    if (field in raw && raw[field] !== undefined && !isPlainObject(raw[field])) {
+      throw new Error(`Некорректный раздел: ${field}`);
+    }
+  }
+  for (const goal of raw.goals || []) {
+    if (goal && 'manualContributions' in goal && goal.manualContributions !== undefined && !Array.isArray(goal.manualContributions)) {
+      throw new Error('Некорректная история пополнений');
+    }
+    if (goal && 'mergedTransfers' in goal && goal.mergedTransfers !== undefined && !Array.isArray(goal.mergedTransfers)) {
+      throw new Error('Некорректная история объединённых переводов');
+    }
+  }
+  for (const budget of Object.values(raw.budgets || {})) {
+    if (!isPlainObject(budget) ||
+        ('categoryLimits' in budget && budget.categoryLimits !== undefined && !isPlainObject(budget.categoryLimits))) {
+      throw new Error('Некорректный бюджет');
+    }
+  }
+}
+
 export function migrateState(raw) {
   if (!isPlainObject(raw)) {
     throw new Error('Данные резервной копии не являются объектом');
@@ -97,15 +156,25 @@ export function migrateState(raw) {
   const base = createDefaultState();
   const rawSettings = isPlainObject(raw.settings) ? raw.settings : {};
 
+  const rawCode = typeof rawSettings.currencyCode === 'string' && rawSettings.currencyCode.trim()
+    ? rawSettings.currencyCode.trim().toUpperCase()
+    : '';
+  const rawSym = typeof rawSettings.currencySymbol === 'string' && rawSettings.currencySymbol.trim()
+    ? rawSettings.currencySymbol.trim()
+    : '';
+  const currencyCode = rawCode || SYMBOL_TO_CURRENCY[rawSym] || 'KGS';
+  const currencySymbol = rawSym || CURRENCY_SYMBOLS[currencyCode] || 'сом';
+
   const settings = {
     userName: typeof rawSettings.userName === 'string' ? rawSettings.userName : base.settings.userName,
-    currencyCode: typeof rawSettings.currencyCode === 'string' && rawSettings.currencyCode ? rawSettings.currencyCode : 'KGS',
-    currencySymbol: typeof rawSettings.currencySymbol === 'string' && rawSettings.currencySymbol ? rawSettings.currencySymbol : 'сом',
+    currencyCode,
+    currencySymbol,
     decimalMode: ['always', 'auto', 'hide'].includes(rawSettings.decimalMode) ? rawSettings.decimalMode : 'always',
     firstDayOfWeek: rawSettings.firstDayOfWeek === 0 || rawSettings.firstDayOfWeek === 1 ? rawSettings.firstDayOfWeek : 1,
     theme: ['dark', 'light', 'system'].includes(rawSettings.theme) ? rawSettings.theme : 'dark',
     animations: typeof rawSettings.animations === 'boolean' ? rawSettings.animations : true,
     hideAmounts: typeof rawSettings.hideAmounts === 'boolean' ? rawSettings.hideAmounts : false,
+    privacyScreen: typeof rawSettings.privacyScreen === 'boolean' ? rawSettings.privacyScreen : true,
     recentCategoryIds: Array.isArray(rawSettings.recentCategoryIds)
       ? rawSettings.recentCategoryIds.filter((id) => typeof id === 'string').slice(0, 6)
       : [],
@@ -165,10 +234,11 @@ export function migrateState(raw) {
   const budgets = {};
   if (isPlainObject(raw.budgets)) {
     for (const [ym, entry] of Object.entries(raw.budgets)) {
-      if (!isPlainObject(entry)) continue;
+      if (UNSAFE_OBJECT_KEYS.has(ym) || !isPlainObject(entry)) continue;
       const catLimits = {};
       if (isPlainObject(entry.categoryLimits)) {
         for (const [cid, val] of Object.entries(entry.categoryLimits)) {
+          if (UNSAFE_OBJECT_KEYS.has(cid)) continue;
           catLimits[cid] = val;
         }
       }
@@ -185,7 +255,18 @@ export function migrateState(raw) {
         name: String(g?.name || ''),
         targetAmount: g?.targetAmount,
         initialSaved: g?.initialSaved ?? 0,
-        ...(g?.mergedTransfers !== undefined ? { mergedTransfers: g.mergedTransfers } : {}),
+        ...(g?.mergedTransfers !== undefined
+          ? {
+              mergedTransfers: Array.isArray(g.mergedTransfers)
+                ? g.mergedTransfers.map((t) => ({
+                    id: String(t?.id || ''),
+                    amount: t?.amount,
+                    date: String(t?.date || ''),
+                    comment: typeof t?.comment === 'string' ? t.comment : '',
+                  }))
+                : g.mergedTransfers,
+            }
+          : {}),
         manualContributions: Array.isArray(g?.manualContributions)
           ? g.manualContributions.map((c) => ({
               id: String(c?.id || ''),
@@ -246,6 +327,16 @@ export function validateState(state) {
   }
   if (!isPlainObject(state.settings)) {
     errors.push('Отсутствует раздел настроек');
+  } else {
+    const code = typeof state.settings.currencyCode === 'string' ? state.settings.currencyCode.trim() : '';
+    const sym = typeof state.settings.currencySymbol === 'string' ? state.settings.currencySymbol.trim() : '';
+    if (!code) {
+      errors.push('Не указан код валюты профиля');
+    } else if (!sym) {
+      errors.push(`Не указан символ для валюты ${code}`);
+    } else if (Object.hasOwn(CURRENCY_SYMBOLS, code) && CURRENCY_SYMBOLS[code] !== sym) {
+      errors.push(`Несоответствие кода валюты (${code}) и символа (${sym})`);
+    }
   }
 
   if (!Array.isArray(state.accounts)) {
@@ -328,18 +419,33 @@ export function validateState(state) {
     if (goal.targetDate && !isValidLocalDate(goal.targetDate)) {
       errors.push(`Некорректная дата цели ${goal.id}: ${goal.targetDate}`);
     }
-    if (goal.mergedTransfers !== undefined && (!Array.isArray(goal.mergedTransfers) ||
-        goal.mergedTransfers.some((t) => !t?.id || typeof t.id !== 'string' ||
-          !isSafeInt(t.amount) || t.amount === 0 || !isValidLocalDate(t.date) ||
-          typeof t.comment !== 'string'))) {
-      errors.push(`Некорректная история переводов цели ${goal.id}`);
+    if (goal.mergedTransfers !== undefined) {
+      if (!Array.isArray(goal.mergedTransfers)) {
+        errors.push(`Некорректная история переводов цели ${goal.id}`);
+      } else {
+        const mergedIds = new Set();
+        for (const t of goal.mergedTransfers) {
+          if (!t?.id || typeof t.id !== 'string' || mergedIds.has(t.id) ||
+              !isSafeInt(t.amount) || t.amount === 0 || !isValidLocalDate(t.date) ||
+              typeof t.comment !== 'string') {
+            errors.push(`Некорректная история переводов цели ${goal.id}`);
+            break;
+          }
+          mergedIds.add(t.id);
+        }
+      }
     }
     if (!Array.isArray(goal.manualContributions)) {
       errors.push(`Некорректная история пополнений цели ${goal.id}`);
     } else {
+      const contribIds = new Set();
       for (const c of goal.manualContributions) {
-        if (!c?.id || !isSafeInt(c.amount) || c.amount <= 0 || !isValidLocalDate(c.date)) {
+        if (!c?.id || typeof c.id !== 'string' || contribIds.has(c.id) ||
+            !isSafeInt(c.amount) || c.amount <= 0 || !isValidLocalDate(c.date) ||
+            (c.comment !== undefined && typeof c.comment !== 'string')) {
           errors.push(`Некорректное пополнение в цели ${goal.id}`);
+        } else {
+          contribIds.add(c.id);
         }
       }
     }
@@ -359,11 +465,22 @@ export function validateState(state) {
     if (!isSafeInt(rec.amount) || rec.amount <= 0) {
       errors.push(`Некорректная сумма регулярного платежа ${rec.id}`);
     }
+    if (rec.type !== 'expense' && rec.type !== 'income') {
+      errors.push(`Неверный тип регулярного платежа ${rec.id}`);
+    }
+    if (!['subscription', 'installment', 'loan', 'tuition', 'other'].includes(rec.kind)) {
+      errors.push(`Неверный вид регулярного платежа ${rec.id}`);
+    }
+    if (!['weekly', 'monthly', 'quarterly', 'yearly'].includes(rec.frequency)) {
+      errors.push(`Неверная периодичность регулярного платежа ${rec.id}`);
+    }
     if (!accountIds.has(rec.accountId)) {
       errors.push(`Регулярный платёж ${rec.id} ссылается на несуществующий счёт`);
     }
     if (!categoryIds.has(rec.categoryId)) {
       errors.push(`Регулярный платёж ${rec.id} ссылается на несуществующую категорию`);
+    } else if ((rec.type === 'expense' || rec.type === 'income') && categoryMap.get(rec.categoryId).type !== rec.type) {
+      errors.push(`Категория регулярного платежа ${rec.id} не соответствует его типу`);
     }
     if (!isValidLocalDate(rec.nextDueDate)) {
       errors.push(`Некорректная дата следующего платежа ${rec.id}`);
@@ -440,6 +557,83 @@ export function validateState(state) {
     }
   }
 
+  // Verify aggregate totals fit within JS safe integer bounds so balances/analytics never overflow at render time.
+  if (errors.length === 0) {
+    const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+    const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
+    const inSafeRange = (val) => val >= MIN_SAFE && val <= MAX_SAFE;
+
+    const accStats = new Map();
+    for (const acc of state.accounts) {
+      accStats.set(acc.id, {
+        initial: BigInt(acc.initialBalance),
+        income: 0n,
+        expense: 0n,
+        transfersIn: 0n,
+        transfersOut: 0n,
+        archived: Boolean(acc.archived),
+      });
+    }
+    let totalIncomeAll = 0n;
+    let totalExpenseAll = 0n;
+    for (const tx of state.transactions) {
+      const amt = BigInt(tx.amount);
+      const src = accStats.get(tx.accountId);
+      if (tx.type === 'income') {
+        if (src) src.income += amt;
+        totalIncomeAll += amt;
+      } else if (tx.type === 'expense') {
+        if (src) src.expense += amt;
+        totalExpenseAll += amt;
+      } else if (tx.type === 'transfer') {
+        if (src) src.transfersOut += amt;
+        const dst = accStats.get(tx.toAccountId);
+        if (dst) dst.transfersIn += amt;
+      }
+    }
+    let activeBalanceTotal = 0n;
+    let allBalanceTotal = 0n;
+    let overflowed = !inSafeRange(totalIncomeAll) || !inSafeRange(totalExpenseAll);
+    for (const st of accStats.values()) {
+      const bal = st.initial + st.income - st.expense + st.transfersIn - st.transfersOut;
+      if (
+        !inSafeRange(st.income) || !inSafeRange(st.expense) ||
+        !inSafeRange(st.transfersIn) || !inSafeRange(st.transfersOut) ||
+        !inSafeRange(bal)
+      ) {
+        overflowed = true;
+        break;
+      }
+      allBalanceTotal += bal;
+      if (!st.archived) activeBalanceTotal += bal;
+    }
+    if (!inSafeRange(allBalanceTotal) || !inSafeRange(activeBalanceTotal)) {
+      overflowed = true;
+    }
+    if (!overflowed) {
+      for (const goal of state.goals) {
+        let gSum = BigInt(goal.initialSaved);
+        for (const t of goal.mergedTransfers || []) gSum += BigInt(t.amount);
+        for (const c of goal.manualContributions || []) gSum += BigInt(c.amount);
+        if (goal.linkedAccountId) {
+          const mergedIds = new Set((goal.mergedTransfers || []).map((t) => t.id));
+          for (const tx of state.transactions) {
+            if (tx.goalId !== goal.id || tx.type !== 'transfer' || mergedIds.has(tx.id)) continue;
+            if (tx.toAccountId === goal.linkedAccountId) gSum += BigInt(tx.amount);
+            else if (tx.accountId === goal.linkedAccountId) gSum -= BigInt(tx.amount);
+          }
+        }
+        if (!inSafeRange(gSum)) {
+          overflowed = true;
+          break;
+        }
+      }
+    }
+    if (overflowed) {
+      errors.push('Суммарный баланс или итог операций выходит за пределы безопасного диапазона вычислений');
+    }
+  }
+
   return { valid: errors.length === 0, errors };
 }
 
@@ -482,10 +676,12 @@ export function loadState(storage) {
 
   try {
     const parsed = JSON.parse(rawText);
-    // Migration supplies defaults for legacy data. Never default away a broken v2 section.
+    // Migration supplies defaults for legacy data. Never default away a broken v2 section or wrong v1 collection type.
     if (parsed?.schemaVersion === SCHEMA_VERSION || (primaryKey === STORAGE_KEY && parsed?.schemaVersion == null)) {
       const original = validateState(parsed);
       if (!original.valid) throw new Error(original.errors[0]);
+    } else {
+      validatePreMigrationStructure(parsed);
     }
     const migrated = migrateState(parsed);
     const check = validateState(migrated);
@@ -529,8 +725,15 @@ export function loadState(storage) {
   }
 }
 
-export function saveState(state, storage, { forceDemo = false } = {}) {
+export function saveState(state, storage, { forceDemo = false, expectedDemo } = {}) {
   const store = resolveStorage(storage);
+  if (!forceDemo && expectedDemo !== undefined && isDemoMode(store) !== expectedDemo) {
+    return {
+      ok: false,
+      errorCode: 'MODE_MISMATCH',
+      message: 'Режим профиля изменился. Повторите действие.',
+    };
+  }
   const check = validateState(state);
   if (!check.valid) {
     return {
@@ -730,12 +933,15 @@ export function createStorageSession(store, locks) {
       : store.getItem(STORAGE_KEY) ?? store.getItem(LEGACY_STORAGE_KEY_V1);
     return { demo, raw };
   }
-  async function run(operation, initial = false, { expectedRevision = revision, verifiedCopy } = {}) {
+  async function run(operation, initial = false, { expectedRevision = revision, expectedDemo, verifiedCopy } = {}) {
     if (!locks) throw new Error('Для безопасной записи откройте приложение в браузере с Web Locks через HTTPS или localhost.');
     return locks.request(STORAGE_KEY, () => {
       const current = readSnapshot();
       if (!initial && (!snapshot || expectedRevision !== revision || current.demo !== snapshot.demo || current.raw !== snapshot.raw)) {
         throw new Error('Данные изменились. Обновите страницу и повторите действие.');
+      }
+      if (!initial && expectedDemo !== undefined && current.demo !== expectedDemo) {
+        throw new Error('Режим профиля изменился. Повторите действие.');
       }
       if (!initial && unprotectedRaw !== undefined && verifiedCopy !== unprotectedRaw && operation !== enableDemoMode) {
         throw new Error('Сначала сохраните и проверьте аварийную копию профиля.');
@@ -751,8 +957,11 @@ export function createStorageSession(store, locks) {
   }
   return {
     get revision() { return revision; },
+    quotaBytes: 5 * 1024 * 1024,
     load: () => run(loadState, true),
     write: (operation, options) => run(operation, false, options),
+    getStore: () => store,
+    getUsageInfo: () => getStorageUsageInfo(store),
   };
 }
 

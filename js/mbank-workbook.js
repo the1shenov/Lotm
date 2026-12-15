@@ -1,5 +1,8 @@
 // Format adapter: no ledger writes, network access, or formula evaluation.
 export const MBANK_MAX_BYTES = 10 * 1024 * 1024;
+export const XLSX_MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+const XLSX_MAX_ENTRY_UNCOMPRESSED_BYTES = 30 * 1024 * 1024;
+const XLSX_MAX_ZIP_ENTRIES = 500;
 const MAX_ROWS = 10000;
 const MAX_COLS = 128;
 const text = (value) => String(value ?? '').trim();
@@ -25,10 +28,85 @@ const balanceLabels = [
   ['opening', /^(?:средства на начало периода|начальный остаток|входящий остаток|остаток на начало(?: периода)?|opening balance)\s*:?\s*/iu],
   ['closing', /^(?:средства на конец периода|конечный остаток|исходящий остаток|остаток на конец(?: периода)?|closing balance)\s*:?\s*/iu],
 ];
-const blank = (cell) => !text(cell);
-const amountCell = (value) => /^(?:[-–—]|\(\s*[-+]?\d[\d\s.,']*\s*\))$/u.test(text(value))
-  ? (/^\(/u.test(text(value)) ? `-${text(value).slice(1, -1).trim()}` : '')
-  : text(value).replace(/^\u2212/u, '-');
+const blank = (cell) => cell === null || cell === undefined || text(cell) === '';
+const amountCell = (value) => {
+  if (typeof value === 'number') {
+    return value;
+  }
+  const raw = text(value);
+  if (!raw || /^[-–—]$/u.test(raw)) return '';
+  const paren = /^\(\s*([+-])?\s*(\d[\d\s.,']*)\s*\)$/u.exec(raw);
+  if (paren) return `-${paren[2].trim()}`;
+  return raw.replace(/^\u2212/u, '-');
+};
+
+function extractRowCurrencies(row) {
+  const found = [];
+  row.forEach((value, i) => {
+    const match = /^(?:валюта(?: сч[её]та)?|currency)(?:\s*:\s*|\s+|$)(.*)$/iu.exec(text(value));
+    if (!match) return;
+    const code = match[1].trim() || text(row.slice(i + 1).find((cell) => !blank(cell)));
+    if (code) found.push(code);
+  });
+  return found;
+}
+
+function sameColumns(a, b) {
+  return (
+    a.dateCol === b.dateCol
+    && a.partyCol === b.partyCol
+    && a.debitCol === b.debitCol
+    && a.creditCol === b.creditCol
+    && a.operationCol === b.operationCol
+    && a.currencyCol === b.currencyCol
+  );
+}
+
+export function assertSafeXlsxZip(view) {
+  const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
+  const minEocd = Math.max(0, view.byteLength - 65557);
+  let eocdOffset = -1;
+  for (let i = view.byteLength - 22; i >= minEocd; i -= 1) {
+    if (dv.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('Повреждённый архив XLSX (отсутствует оглавление ZIP)');
+  }
+  const totalEntries = dv.getUint16(eocdOffset + 10, true);
+  const cdSize = dv.getUint32(eocdOffset + 12, true);
+  const cdOffset = dv.getUint32(eocdOffset + 16, true);
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error('Архив XLSX (ZIP64) превышает допустимый размер');
+  }
+  if (totalEntries > XLSX_MAX_ZIP_ENTRIES) {
+    throw new Error('Архив XLSX содержит слишком много внутренних файлов');
+  }
+  if (cdOffset + cdSize > view.byteLength) {
+    throw new Error('Повреждённая структура архива XLSX');
+  }
+  let pos = cdOffset;
+  let totalUncompressed = 0;
+  for (let idx = 0; idx < totalEntries; idx += 1) {
+    if (pos + 46 > view.byteLength || dv.getUint32(pos, true) !== 0x02014b50) {
+      throw new Error('Повреждённая запись в оглавлении архива XLSX');
+    }
+    const uncompressed = dv.getUint32(pos + 24, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    if (uncompressed === 0xffffffff || uncompressed > XLSX_MAX_ENTRY_UNCOMPRESSED_BYTES) {
+      throw new Error('Распакованный лист XLSX превышает безопасный лимит памяти');
+    }
+    totalUncompressed += uncompressed;
+    if (totalUncompressed > XLSX_MAX_UNCOMPRESSED_BYTES) {
+      throw new Error('Распакованный размер файла XLSX превышает 50 МБ');
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+}
 
 function excelDate(value, XLSX, date1904) {
   if (typeof value !== 'number') return text(value);
@@ -44,8 +122,16 @@ export function parseMBankWorkbook(bytes, XLSX) {
   const xls = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((b, i) => view[i] === b);
   const xlsx = view[0] === 0x50 && view[1] === 0x4b && view[2] === 3 && view[3] === 4;
   if (!xls && !xlsx) throw new Error('Файл не похож на XLS (BIFF8) или XLSX');
+  if (xlsx) assertSafeXlsxZip(view);
 
-  const book = XLSX.read(view, { type: 'array', sheetRows: MAX_ROWS + 1, cellFormula: false });
+  const book = XLSX.read(view, {
+    type: 'array',
+    sheetRows: MAX_ROWS + 1,
+    cellFormula: false,
+    cellHTML: false,
+    cellStyles: false,
+    bookVBA: false,
+  });
   const statements = [];
   for (const name of book.SheetNames) {
     const sheet = book.Sheets[name];
@@ -73,12 +159,7 @@ export function parseMBankWorkbook(bytes, XLSX) {
     // Merged header cells can leave empty columns between the label and the code.
     const currencies = [];
     for (const row of rows.slice(0, header)) {
-      row.forEach((value, i) => {
-        const match = /^(?:валюта(?: сч[её]та)?|currency)(?:\s*:\s*|\s+|$)(.*)$/iu.exec(text(value));
-        if (!match) return;
-        const code = match[1].trim() || text(row.slice(i + 1).find((cell) => !blank(cell)));
-        if (code) currencies.push(code);
-      });
+      currencies.push(...extractRowCurrencies(row));
     }
     const balances = { opening: null, closing: null };
     const operations = [];
@@ -90,25 +171,57 @@ export function parseMBankWorkbook(bytes, XLSX) {
       const first = row.findIndex((cell) => !blank(cell));
       if (first < 0) continue;
       const head = text(row[first]);
+
+      if (i > header) {
+        const rowHeaderCols = headerColumns(row);
+        if (isHeader(rowHeaderCols)) {
+          if (footer || !sameColumns(columns, rowHeaderCols)) {
+            throw new Error('В файле несколько таблиц MBank. Импортируйте по одной таблице за раз.');
+          }
+          continue;
+        }
+        const rowCurrencies = extractRowCurrencies(row);
+        if (rowCurrencies.length > 0) {
+          if (footer) {
+            throw new Error('В файле несколько таблиц или валютных блоков MBank. Импортируйте по одной таблице за раз.');
+          }
+          currencies.push(...rowCurrencies);
+          continue;
+        }
+      }
+
       const summary = balanceLabels.find(([, re]) => re.test(head));
       if (summary) {
         const [key, re] = summary;
-        const raw = head.replace(re, '') || row.slice(first + 1).find((cell) => !blank(cell));
-        balances[key] = amountCell(raw) || null;
+        if (balances[key] !== null) {
+          throw new Error('В файле несколько таблиц MBank. Импортируйте по одной таблице за раз.');
+        }
+        const raw = head.replace(re, '').trim() || row.slice(first + 1).find((cell) => !blank(cell));
+        const val = amountCell(raw);
+        balances[key] = (val === '' || val === null || val === undefined) ? null : val;
         if (i > header) footer = true;
         continue;
       }
-      if (i <= header || isHeader(headerColumns(row))) continue;
+      if (i <= header) continue;
       if (/^(?:зачисления|списания) за период|^итого\b|^итого\s*:/iu.test(head)) {
         footer = true;
         continue;
       }
       const date = excelDate(row[columns.dateCol], XLSX, date1904);
-      if (footer && !/^\d{1,4}[./-]\d{1,2}[./-]\d{1,4}/u.test(date)) continue;
+      const debitVal = amountCell(row[columns.debitCol]);
+      const creditVal = amountCell(row[columns.creditCol]);
+      const hasAmount = (debitVal !== '' && debitVal !== null && debitVal !== undefined)
+        || (creditVal !== '' && creditVal !== null && creditVal !== undefined);
+      if (footer) {
+        if (/^\d{1,4}[./-]\d{1,2}[./-]\d{1,4}/u.test(date) && hasAmount) {
+          throw new Error('После итоговой строки обнаружены дополнительные операции или вторая таблица MBank.');
+        }
+        continue;
+      }
       const cells = [...row];
       cells[columns.dateCol] = date;
-      cells[columns.debitCol] = amountCell(row[columns.debitCol]);
-      cells[columns.creditCol] = amountCell(row[columns.creditCol]);
+      cells[columns.debitCol] = debitVal;
+      cells[columns.creditCol] = creditVal;
       operations.push({ rowIndex: i + 1, cells });
     }
 

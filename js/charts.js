@@ -1,9 +1,11 @@
 // Pure SVG & safe DOM interactive visualizations (no external charting libraries, no innerHTML).
 
 import {
+  MONTH_NAMES_SHORT_RU,
   WEEKDAY_SHORT_MON_RU,
   WEEKDAY_SHORT_SUN_RU,
   formatBasisPoints,
+  safeAdd,
 } from './finance.js';
 import { clearNode, el, haptic, icon, svgEl } from './ui.js';
 
@@ -269,7 +271,52 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
 
   clearNode(container);
 
-  let selectedIdx = series.reduce((best, cur, idx) => (cur.amount > series[best].amount ? idx : best), 0);
+  // Aggregate long periods (>45 days) into weekly or monthly buckets so SVG bars & labels never overlap
+  let displaySeries = series;
+  let periodUnit = 'дн.';
+  if (series.length > 150) {
+    const byMonth = new Map();
+    for (const item of series) {
+      const ym = item.date.slice(0, 7);
+      let bucket = byMonth.get(ym);
+      if (!bucket) {
+        const mIdx = Number(ym.slice(5, 7)) - 1;
+        bucket = {
+          date: item.date,
+          label: `${MONTH_NAMES_SHORT_RU[mIdx]} ${ym.slice(0, 4)}`,
+          axisLabel: MONTH_NAMES_SHORT_RU[mIdx],
+          amount: 0,
+          count: 0,
+        };
+        byMonth.set(ym, bucket);
+      }
+      bucket.amount = safeAdd(bucket.amount, item.amount);
+      bucket.count += item.count;
+    }
+    displaySeries = [...byMonth.values()];
+    periodUnit = 'мес.';
+  } else if (series.length > 45) {
+    displaySeries = [];
+    for (let i = 0; i < series.length; i += 7) {
+      const chunk = series.slice(i, i + 7);
+      let sum = 0;
+      let cnt = 0;
+      for (const item of chunk) {
+        sum = safeAdd(sum, item.amount);
+        cnt += item.count;
+      }
+      displaySeries.push({
+        date: chunk[0].date,
+        label: chunk.length > 1 ? `${chunk[0].label} – ${chunk[chunk.length - 1].label}` : chunk[0].label,
+        axisLabel: `${chunk[0].dayNum}.${chunk[0].date.slice(5, 7)}`,
+        amount: sum,
+        count: cnt,
+      });
+    }
+    periodUnit = 'нед.';
+  }
+
+  let selectedIdx = displaySeries.reduce((best, cur, idx) => (cur.amount > displaySeries[best].amount ? idx : best), 0);
   const width = 340;
   const height = 152;
   const padL = 8;
@@ -278,20 +325,21 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
   const padB = 24;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
-  const maxVal = Math.max(...series.map((d) => d.amount), avgDaily || 0, 1);
-  const step = plotW / series.length;
+  const guideVal = periodUnit === 'дн.' ? (avgDaily || 0) : 0;
+  const maxVal = Math.max(...displaySeries.map((d) => d.amount), guideVal, 1);
+  const step = plotW / displaySeries.length;
   const barW = Math.max(2, Math.min(18, step * 0.66));
 
   const svg = svgEl('svg', {
     class: 'chart-svg',
     viewBox: `0 0 ${width} ${height}`,
     role: 'img',
-    'aria-label': 'Столбиковый график ежедневных расходов',
+    'aria-label': 'Столбиковый график расходов по периоду',
   });
 
-  // Average horizontal guide
-  if (avgDaily > 0) {
-    const avgY = padT + plotH - (avgDaily / maxVal) * plotH;
+  // Average horizontal guide (daily mode)
+  if (guideVal > 0) {
+    const avgY = padT + plotH - (guideVal / maxVal) * plotH;
     svg.appendChild(svgEl('line', {
       x1: padL,
       y1: avgY.toFixed(1),
@@ -304,9 +352,9 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
   }
 
   const barRects = [];
-  const labelInterval = series.length <= 10 ? 1 : series.length <= 20 ? 3 : 5;
+  const labelInterval = displaySeries.length <= 10 ? 1 : displaySeries.length <= 20 ? 3 : Math.max(5, Math.ceil(displaySeries.length / 7));
 
-  series.forEach((item, idx) => {
+  displaySeries.forEach((item, idx) => {
     const cx = padL + idx * step + step / 2;
     const rawH = item.amount > 0 ? Math.max(4, (item.amount / maxVal) * plotH) : 2;
     const y = padT + plotH - rawH;
@@ -351,7 +399,7 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
     svg.appendChild(hitArea);
     barRects.push(rect);
 
-    if (idx % labelInterval === 0 || idx === series.length - 1) {
+    if (idx % labelInterval === 0 || idx === displaySeries.length - 1) {
       const txt = svgEl('text', {
         x: cx.toFixed(1),
         y: height - 5,
@@ -359,7 +407,7 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
         fill: 'var(--text-muted)',
         'font-size': '9.5',
       });
-      txt.textContent = String(item.dayNum);
+      txt.textContent = item.axisLabel ?? String(item.dayNum);
       svg.appendChild(txt);
     }
   });
@@ -367,7 +415,7 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
   const inspector = el('div', { className: 'chart-inspector' });
 
   function updateSelection() {
-    const active = series[selectedIdx];
+    const active = displaySeries[selectedIdx];
     clearNode(inspector);
     inspector.appendChild(el('span', { style: { fontWeight: '600', color: 'var(--text-primary)' }, text: active.label }));
     inspector.appendChild(
@@ -378,7 +426,7 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
     );
 
     barRects.forEach((r, idx) => {
-      if (series[idx].amount === 0) {
+      if (displaySeries[idx].amount === 0) {
         r.setAttribute('opacity', idx === selectedIdx ? '0.8' : '0.35');
       } else {
         r.setAttribute('opacity', idx === selectedIdx ? '1' : '0.52');
@@ -388,6 +436,7 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
 
   updateSelection();
 
+  const chartTitle = periodUnit === 'мес.' ? 'Расходы по месяцам' : periodUnit === 'нед.' ? 'Расходы по неделям' : 'Ежедневные расходы';
   container.appendChild(
     el(
       'div',
@@ -395,7 +444,7 @@ export function renderDailyExpensesBarChart(container, series, avgDaily, fmtMone
       el(
         'div',
         { className: 'chart-header' },
-        el('h3', { className: 'chart-title', text: 'Ежедневные расходы' }),
+        el('h3', { className: 'chart-title', text: chartTitle }),
         el('span', { className: 'metric-sub money', text: `Ср.: ${fmtMoney(avgDaily)}/д` }),
       ),
       svg,
@@ -413,7 +462,25 @@ export function renderCumulativeBalanceChart(container, series, fmtMoney, animat
 
   clearNode(container);
 
-  let selectedIdx = series.length - 1;
+  // Downsample long periods (>60 days) evenly so SVG hit areas & X-axis labels stay crisp
+  let displaySeries = series;
+  const isLongSeries = series.length > 60;
+  if (isLongSeries) {
+    const maxPoints = 48;
+    const stride = (series.length - 1) / (maxPoints - 1);
+    displaySeries = [];
+    for (let i = 0; i < maxPoints; i += 1) {
+      const idx = i === maxPoints - 1 ? series.length - 1 : Math.round(i * stride);
+      const item = series[idx];
+      const mIdx = Number(item.date.slice(5, 7)) - 1;
+      displaySeries.push({
+        ...item,
+        axisLabel: series.length > 150 ? MONTH_NAMES_SHORT_RU[mIdx] : `${item.dayNum}.${item.date.slice(5, 7)}`,
+      });
+    }
+  }
+
+  let selectedIdx = displaySeries.length - 1;
   const width = 340;
   const height = 152;
   const padX = 10;
@@ -422,7 +489,7 @@ export function renderCumulativeBalanceChart(container, series, fmtMoney, animat
   const plotW = width - padX * 2;
   const plotH = height - padT - padB;
 
-  const vals = series.map((p) => p.balance);
+  const vals = displaySeries.map((p) => p.balance);
   const minVal = Math.min(...vals);
   const maxVal = Math.max(...vals);
   const span = maxVal - minVal;
@@ -432,8 +499,8 @@ export function renderCumulativeBalanceChart(container, series, fmtMoney, animat
     return padT + plotH - ((val - minVal) / span) * plotH;
   };
 
-  const points = series.map((p, idx) => {
-    const x = series.length === 1 ? width / 2 : padX + (idx / (series.length - 1)) * plotW;
+  const points = displaySeries.map((p, idx) => {
+    const x = displaySeries.length === 1 ? width / 2 : padX + (idx / (displaySeries.length - 1)) * plotW;
     return {
       x: Number(x.toFixed(1)),
       y: Number(getY(p.balance).toFixed(1)),
@@ -508,13 +575,13 @@ export function renderCumulativeBalanceChart(container, series, fmtMoney, animat
   svg.appendChild(markerDot);
 
   // Hit columns
-  const colW = plotW / series.length;
-  const labelInterval = series.length <= 10 ? 1 : series.length <= 20 ? 3 : 6;
+  const colW = plotW / displaySeries.length;
+  const labelInterval = displaySeries.length <= 10 ? 1 : displaySeries.length <= 20 ? 3 : Math.max(6, Math.ceil(displaySeries.length / 6));
   points.forEach((p, idx) => {
     const hit = svgEl('rect', {
       x: (padX + idx * colW).toFixed(1),
       y: padT,
-      width: Math.max(8, colW).toFixed(1),
+      width: Math.max(4, colW).toFixed(1),
       height: plotH,
       fill: 'transparent',
       style: 'cursor: pointer;',
@@ -544,7 +611,7 @@ export function renderCumulativeBalanceChart(container, series, fmtMoney, animat
         fill: 'var(--text-muted)',
         'font-size': '9.5',
       });
-      txt.textContent = String(p.item.dayNum);
+      txt.textContent = p.item.axisLabel ?? String(p.item.dayNum);
       svg.appendChild(txt);
     }
   });

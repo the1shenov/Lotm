@@ -7,6 +7,7 @@ import {
   WEEKDAY_FULL_RU,
   calcBasisPoints,
   calcPercentChange,
+  diffDaysLocal,
   divideTyiynRounded,
   enumerateDatesInRange,
   formatBasisPoints,
@@ -237,51 +238,61 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
     }
   }
 
-  // 6. Calendar Heatmap Series (focused on month of bounds.ym or bounds.endDate)
-  const heatmapYM = bounds.mode === 'month' ? bounds.ym : bounds.endDate.slice(0, 7);
-  const [hYear, hMonth] = heatmapYM.split('-').map(Number);
-  const hDaysCount = getDaysInMonth(hYear, hMonth);
-  const firstDayDate = `${heatmapYM}-01`;
-  const leadingEmptyCount = getWeekdayIndex(firstDayDate, firstDayOfWeek);
+  // 6. Calendar Heatmap Series (single-pass O(N), optional when skipped by Home view)
+  let calendarHeatmapSeries = null;
+  if (periodSpec.includeHeatmap !== false) {
+    const heatmapYM = bounds.mode === 'month' ? bounds.ym : bounds.endDate.slice(0, 7);
+    const [hYear, hMonth] = heatmapYM.split('-').map(Number);
+    const hDaysCount = getDaysInMonth(hYear, hMonth);
+    const firstDayDate = `${heatmapYM}-01`;
+    const lastDayDate = `${heatmapYM}-${String(hDaysCount).padStart(2, '0')}`;
+    const leadingEmptyCount = getWeekdayIndex(firstDayDate, firstDayOfWeek);
 
-  const heatDaysRaw = [];
-  let maxHeatExpense = 0;
-  for (let day = 1; day <= hDaysCount; day += 1) {
-    const dateStr = `${heatmapYM}-${String(day).padStart(2, '0')}`;
-    let exp = 0;
-    let inc = 0;
-    let txCount = 0;
+    const byDate = new Map();
     for (const tx of state.transactions) {
-      if (tx.date !== dateStr) continue;
-      txCount += 1;
-      if (tx.type === 'expense') exp = safeAdd(exp, tx.amount);
-      else if (tx.type === 'income') inc = safeAdd(inc, tx.amount);
+      if (tx.date < firstDayDate || tx.date > lastDayDate) continue;
+      let agg = byDate.get(tx.date);
+      if (!agg) {
+        agg = { expense: 0, income: 0, txCount: 0 };
+        byDate.set(tx.date, agg);
+      }
+      agg.txCount += 1;
+      if (tx.type === 'expense') agg.expense = safeAdd(agg.expense, tx.amount);
+      else if (tx.type === 'income') agg.income = safeAdd(agg.income, tx.amount);
     }
-    if (exp > maxHeatExpense) maxHeatExpense = exp;
-    heatDaysRaw.push({ date: dateStr, dayNum: day, expense: exp, income: inc, txCount });
+
+    const heatDaysRaw = [];
+    let maxHeatExpense = 0;
+    for (let day = 1; day <= hDaysCount; day += 1) {
+      const dateStr = `${heatmapYM}-${String(day).padStart(2, '0')}`;
+      const agg = byDate.get(dateStr);
+      const exp = agg ? agg.expense : 0;
+      const inc = agg ? agg.income : 0;
+      const txCount = agg ? agg.txCount : 0;
+      if (exp > maxHeatExpense) maxHeatExpense = exp;
+      heatDaysRaw.push({ date: dateStr, dayNum: day, expense: exp, income: inc, txCount });
+    }
+
+    const heatDays = heatDaysRaw.map((d) => {
+      let level = 0;
+      if (d.expense > 0 && maxHeatExpense > 0) {
+        const bps = calcBasisPoints(d.expense, maxHeatExpense);
+        if (bps >= 7500) level = 4;
+        else if (bps >= 4500) level = 3;
+        else if (bps >= 2000) level = 2;
+        else level = 1;
+      }
+      return { ...d, level };
+    });
+
+    calendarHeatmapSeries = {
+      ym: heatmapYM,
+      label: `${MONTH_NAMES_RU[hMonth - 1]} ${hYear}`,
+      firstDayOfWeek,
+      leadingEmptyCount,
+      days: heatDays,
+    };
   }
-
-  const heatDays = heatDaysRaw.map((d) => {
-    let level = 0;
-    if (d.expense > 0 && maxHeatExpense > 0) {
-      const bps = calcBasisPoints(d.expense, maxHeatExpense);
-      if (bps >= 7500) level = 4;
-      else if (bps >= 4500) level = 3;
-      else if (bps >= 2000) level = 2;
-      else level = 1;
-    } else if (d.income > 0) {
-      level = 1;
-    }
-    return { ...d, level };
-  });
-
-  const calendarHeatmapSeries = {
-    ym: heatmapYM,
-    label: `${MONTH_NAMES_RU[hMonth - 1]} ${hYear}`,
-    firstDayOfWeek,
-    leadingEmptyCount,
-    days: heatDays,
-  };
 
   return {
     bounds,
@@ -430,12 +441,12 @@ export function generateFinancialInsights(analyticsResult, state, todayYMD = get
     }
   }
 
-  // 6. Upcoming recurring payments within next 7 days
+  // 6. Upcoming recurring payments within next 7 days (DST-safe local day diff)
   const upcomingRec = state.recurring
     .filter((r) => r.active && r.type === 'expense')
     .map((r) => ({
       ...r,
-      daysDiff: (parseLocalDate(r.nextDueDate) - parseLocalDate(todayYMD)) / 86_400_000,
+      daysDiff: diffDaysLocal(todayYMD, r.nextDueDate),
     }))
     .filter((r) => r.daysDiff >= -7 && r.daysDiff <= 7)
     .sort((a, b) => a.daysDiff - b.daysDiff);

@@ -2,6 +2,7 @@
 // financial savings goals, and recurring obligations (manual confirmation only).
 
 import {
+  MAX_AMOUNT_TYIYN,
   advanceRecurringDate,
   assertSafeInteger,
   calcBasisPoints,
@@ -29,6 +30,7 @@ function parseNonNegLimit(value) {
   if (typeof value === 'number') {
     assertSafeInteger(value, 'Лимит бюджета');
     if (value < 0) throw new Error('Лимит бюджета не может быть отрицательным');
+    if (value > MAX_AMOUNT_TYIYN) throw new Error('Лимит бюджета превышает максимально допустимый диапазон');
     return value;
   }
   if (value === '' || value === null || value === undefined) return 0;
@@ -39,6 +41,7 @@ function parsePositiveAmount(value) {
   if (typeof value === 'number') {
     assertSafeInteger(value, 'Сумма');
     if (value <= 0) throw new Error('Сумма должна быть больше нуля');
+    if (value > MAX_AMOUNT_TYIYN) throw new Error('Сумма превышает максимально допустимый диапазон');
     return value;
   }
   return parseAmountToTyiyn(value, { allowZero: false, allowNegative: false });
@@ -170,6 +173,12 @@ export function computeMonthlyBudgetStatus(state, ym, todayYMD = getTodayLocalYM
 }
 
 export function computeExpenseForecast(state, ym = getCurrentLocalYM(), todayYMD = getTodayLocalYMD()) {
+  if (!isValidYearMonth(ym) || !isValidLocalDate(todayYMD)) {
+    return {
+      available: false,
+      reason: 'Некорректная дата для расчёта прогноза темпа расходов.',
+    };
+  }
   const currentYM = todayYMD.slice(0, 7);
   if (ym !== currentYM) {
     return {
@@ -183,17 +192,25 @@ export function computeExpenseForecast(state, ym = getCurrentLocalYM(), todayYMD
   const elapsedDays = Number(todayYMD.slice(8, 10));
   const startDate = `${ym}-01`;
 
-  let spentToDate = 0;
+  let spentToDateBig = 0n;
   let expenseTxCount = 0;
   const expenseDays = new Set();
 
   for (const tx of state.transactions) {
     if (tx.type !== 'expense') continue;
     if (tx.date < startDate || tx.date > todayYMD) continue;
-    spentToDate = safeAdd(spentToDate, tx.amount);
+    spentToDateBig += BigInt(tx.amount);
     expenseTxCount += 1;
     expenseDays.add(tx.date);
   }
+
+  if (spentToDateBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+    return {
+      available: false,
+      reason: 'Прогноз превышает безопасный диапазон расчётов.',
+    };
+  }
+  const spentToDate = Number(spentToDateBig);
 
   if (elapsedDays < 3 || (expenseDays.size < 2 && expenseTxCount < 3)) {
     return {
@@ -211,7 +228,10 @@ export function computeExpenseForecast(state, ym = getCurrentLocalYM(), todayYMD
   const r = num % den;
   const projectedBig = r * 2n >= den ? q + 1n : q;
   if (projectedBig > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw new RangeError('Прогноз превышает безопасный диапазон целых чисел');
+    return {
+      available: false,
+      reason: 'Прогноз превышает безопасный диапазон расчётов.',
+    };
   }
   const projectedTotal = Number(projectedBig);
 
@@ -295,28 +315,105 @@ export function updateGoal(state, goalId, patch = {}) {
   const linkedAccountId = patch.linkedAccountId !== undefined
     ? (patch.linkedAccountId ? String(patch.linkedAccountId) : null)
     : existing.linkedAccountId;
-  if (linkedAccountId && !state.accounts.some((a) => a.id === linkedAccountId)) {
-    throw new Error('Привязанный счёт не найден');
+  if (linkedAccountId) {
+    const targetAcc = state.accounts.find((a) => a.id === linkedAccountId);
+    if (!targetAcc) throw new Error('Привязанный счёт не найден');
+    if (targetAcc.archived && linkedAccountId !== existing.linkedAccountId) {
+      throw new Error('Нельзя привязать цель к архивному счёту');
+    }
   }
   const targetDate = patch.targetDate !== undefined ? String(patch.targetDate || '') : existing.targetDate;
   if (targetDate && !isValidLocalDate(targetDate)) {
     throw new Error('Укажите корректную дату цели');
   }
 
+  let nextInitialSaved = initialSaved;
+  let nextManualContributions = existing.manualContributions;
+  let nextMergedTransfers = existing.mergedTransfers;
+  let nextTransactions = state.transactions;
+
+  const accountChanged = linkedAccountId !== existing.linkedAccountId;
+  if (accountChanged) {
+    // Freeze any existing live transfers linked to the previous account with their original signed direction
+    // so re-linking to another account never flips their sign and unlinking never hides past contributions.
+    const existingMerged = existing.mergedTransfers || [];
+    const existingMergedIds = new Set(existingMerged.map((t) => t.id));
+    const snapshotted = [];
+    const detachedTxIds = new Set();
+
+    if (existing.linkedAccountId) {
+      for (const tx of state.transactions) {
+        if (tx.goalId !== existing.id || tx.type !== 'transfer') continue;
+        if (tx.toAccountId === existing.linkedAccountId || tx.accountId === existing.linkedAccountId) {
+          detachedTxIds.add(tx.id);
+          if (!existingMergedIds.has(tx.id)) {
+            snapshotted.push({
+              id: tx.id,
+              amount: tx.toAccountId === existing.linkedAccountId ? tx.amount : -tx.amount,
+              date: tx.date,
+              comment: tx.comment || '',
+            });
+          }
+        }
+      }
+    }
+
+    if (detachedTxIds.size > 0) {
+      nextTransactions = state.transactions.map((tx) =>
+        (detachedTxIds.has(tx.id) ? { ...tx, goalId: null } : tx),
+      );
+    }
+
+    const combinedMerged = [...existingMerged, ...snapshotted];
+    if (combinedMerged.length > 0) {
+      const action = patch.mergedTransfersAction || 'preserve';
+      if (action === 'keep_manual') {
+        let netMerged = 0;
+        for (const t of combinedMerged) {
+          netMerged = safeAdd(netMerged, t.amount);
+        }
+        if (!linkedAccountId && netMerged > 0) {
+          nextManualContributions = [
+            {
+              id: generateId('gc_merged'),
+              amount: netMerged,
+              date: patch.date || getTodayLocalYMD(),
+              comment: 'Перенесено из объединённых счетов',
+            },
+            ...(existing.manualContributions || []),
+          ];
+        } else {
+          nextInitialSaved = Math.max(0, safeAdd(nextInitialSaved, netMerged));
+        }
+        nextMergedTransfers = undefined;
+      } else if (action === 'clear') {
+        nextMergedTransfers = undefined;
+      } else {
+        nextMergedTransfers = combinedMerged;
+      }
+    }
+  }
+
   const updated = {
     ...existing,
     name: cleanName,
     targetAmount,
-    initialSaved,
+    initialSaved: nextInitialSaved,
+    manualContributions: nextManualContributions,
     linkedAccountId,
     targetDate,
     icon: patch.icon || existing.icon,
     color: patch.color || existing.color,
   };
+  if (nextMergedTransfers !== undefined) {
+    updated.mergedTransfers = nextMergedTransfers;
+  } else {
+    delete updated.mergedTransfers;
+  }
 
   const goals = state.goals.slice();
   goals[idx] = updated;
-  return { state: { ...state, goals }, goal: updated };
+  return { state: { ...state, goals, transactions: nextTransactions }, goal: updated };
 }
 
 export function deleteGoal(state, goalId) {
@@ -384,18 +481,21 @@ export function contributeToGoal(state, goalId, { amount, fromAccountId = null, 
 export function computeGoalStatus(goal, state, todayYMD = getTodayLocalYMD()) {
   let contributionsSum = 0;
   const history = [];
+  const seenMergedIds = new Set();
 
   for (const tx of goal.mergedTransfers || []) {
+    seenMergedIds.add(tx.id);
     contributionsSum = safeAdd(contributionsSum, tx.amount);
     history.push({
-      ...tx, isTransfer: true,
+      ...tx,
+      isTransfer: true,
       comment: tx.comment || (tx.amount > 0 ? 'Внутренний перевод' : 'Списание с цели'),
     });
   }
 
   if (goal.linkedAccountId) {
     for (const tx of state.transactions) {
-      if (tx.goalId !== goal.id || tx.type !== 'transfer') continue;
+      if (tx.goalId !== goal.id || tx.type !== 'transfer' || seenMergedIds.has(tx.id)) continue;
       if (tx.toAccountId === goal.linkedAccountId) {
         contributionsSum = safeAdd(contributionsSum, tx.amount);
         history.push({
@@ -529,7 +629,15 @@ export function updateRecurring(state, recId, patch = {}) {
   const amount = patch.amount !== undefined ? parsePositiveAmount(patch.amount) : existing.amount;
   const type = patch.type !== undefined ? (patch.type === 'income' ? 'income' : 'expense') : existing.type;
   const accountId = patch.accountId !== undefined ? String(patch.accountId) : existing.accountId;
-  if (!state.accounts.some((a) => a.id === accountId)) throw new Error('Счёт не найден');
+  const targetAcc = state.accounts.find((a) => a.id === accountId);
+  if (!targetAcc) throw new Error('Счёт не найден');
+  if (targetAcc.archived && accountId !== existing.accountId) {
+    throw new Error('Нельзя перенести регулярный платёж на архивный счёт');
+  }
+  const nextActive = patch.active !== undefined ? Boolean(patch.active) : existing.active;
+  if (nextActive && targetAcc.archived) {
+    throw new Error('Сначала восстановите счёт из архива или выберите другой счёт');
+  }
   const categoryId = patch.categoryId !== undefined ? String(patch.categoryId) : existing.categoryId;
   const cat = state.categories.find((c) => c.id === categoryId && c.type === type);
   if (!cat) throw new Error('Категория не соответствует типу платежа');
@@ -545,7 +653,9 @@ export function updateRecurring(state, recId, patch = {}) {
     categoryId,
     accountId,
     frequency: ['weekly', 'monthly', 'quarterly', 'yearly'].includes(patch.frequency) ? patch.frequency : existing.frequency,
-    anchorDay: patch.nextDueDate !== undefined ? Number(nextDueDate.slice(8, 10)) : existing.anchorDay,
+    anchorDay: patch.nextDueDate !== undefined && nextDueDate !== existing.nextDueDate
+      ? Number(nextDueDate.slice(8, 10))
+      : existing.anchorDay,
     nextDueDate,
     active: patch.active !== undefined ? Boolean(patch.active) : existing.active,
     comment: patch.comment !== undefined ? String(patch.comment).trim() : existing.comment,
@@ -591,6 +701,7 @@ export function getRecurringStatus(item, todayYMD = getTodayLocalYMD()) {
 export function confirmRecurringPayment(state, recurringId, paymentDate = getTodayLocalYMD()) {
   const item = state.recurring.find((r) => r.id === recurringId);
   if (!item) throw new Error('Регулярный платёж не найден');
+  if (!item.active) throw new Error('Регулярный платёж на паузе. Сначала возобновите его.');
   if (!isValidLocalDate(paymentDate)) throw new Error('Некорректная дата оплаты');
 
   const txResult = createTransaction(state, {

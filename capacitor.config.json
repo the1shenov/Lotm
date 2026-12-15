@@ -1,0 +1,7 @@
+{
+  "appId": "kg.ledger.personal",
+  "appName": "Ledger",
+  "webDir": "android-web",
+  "server": {"hostname": "localhost", "androidScheme": "https", "cleartext": false},
+  "android": {"allowMixedContent": false, "webContentsDebuggingEnabled": false}
+}

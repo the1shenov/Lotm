@@ -2,6 +2,7 @@
 // undo buffer, search/filtering, and local day grouping.
 
 import {
+  MAX_AMOUNT_TYIYN,
   assertSafeInteger,
   formatHumanDateRU,
   isValidLocalDate,
@@ -22,6 +23,9 @@ function parsePositiveAmount(amount) {
     assertSafeInteger(amount, 'Сумма операции');
     if (amount <= 0) {
       throw new Error('Сумма операции должна быть больше нуля');
+    }
+    if (amount > MAX_AMOUNT_TYIYN) {
+      throw new Error('Сумма операции превышает максимально допустимый диапазон');
     }
     return amount;
   }
@@ -44,7 +48,7 @@ function recordRecentCategory(recentIds, categoryId) {
   return [categoryId, ...filtered].slice(0, 6);
 }
 
-export function createTransaction(state, input) {
+function buildValidatedTransaction(state, input, activeAccounts, activeCategories, goalIds, recurringIds) {
   const type = input?.type;
   if (!['expense', 'income', 'transfer'].includes(type)) {
     throw new Error('Некорректный тип операции');
@@ -52,8 +56,7 @@ export function createTransaction(state, input) {
 
   const amount = parsePositiveAmount(input?.amount);
   const accountId = String(input?.accountId || '');
-  const account = state.accounts.find((a) => a.id === accountId && !a.archived);
-  if (!account) {
+  if (!activeAccounts.has(accountId)) {
     throw new Error('Выберите действующий счёт');
   }
 
@@ -62,8 +65,7 @@ export function createTransaction(state, input) {
 
   if (type === 'transfer') {
     toAccountId = String(input?.toAccountId || '');
-    const targetAcc = state.accounts.find((a) => a.id === toAccountId && !a.archived);
-    if (!targetAcc) {
+    if (!activeAccounts.has(toAccountId)) {
       throw new Error('Выберите счёт зачисления');
     }
     if (toAccountId === accountId) {
@@ -71,7 +73,7 @@ export function createTransaction(state, input) {
     }
   } else {
     categoryId = String(input?.categoryId || '');
-    const cat = state.categories.find((c) => c.id === categoryId && !c.archived);
+    const cat = activeCategories.get(categoryId);
     if (!cat) {
       throw new Error('Выберите категорию');
     }
@@ -89,15 +91,15 @@ export function createTransaction(state, input) {
   const goalId = input?.goalId ? String(input.goalId) : null;
   const recurringId = input?.recurringId ? String(input.recurringId) : null;
 
-  if (goalId && !state.goals.some((g) => g.id === goalId)) {
+  if (goalId && !goalIds.has(goalId)) {
     throw new Error('Указанная цель не найдена');
   }
-  if (recurringId && !state.recurring.some((r) => r.id === recurringId)) {
+  if (recurringId && !recurringIds.has(recurringId)) {
     throw new Error('Указанный регулярный платёж не найден');
   }
 
   const nowTs = Date.now();
-  const tx = {
+  return {
     id: generateId('tx'),
     type,
     amount,
@@ -112,10 +114,19 @@ export function createTransaction(state, input) {
     createdAt: nowTs,
     updatedAt: nowTs,
   };
+}
 
-  const recentCategoryIds = type === 'transfer'
+export function createTransaction(state, input) {
+  const activeAccounts = new Set(state.accounts.filter((a) => !a.archived).map((a) => a.id));
+  const activeCategories = new Map(state.categories.filter((c) => !c.archived).map((c) => [c.id, c]));
+  const goalIds = new Set(state.goals.map((g) => g.id));
+  const recurringIds = new Set(state.recurring.map((r) => r.id));
+
+  const tx = buildValidatedTransaction(state, input, activeAccounts, activeCategories, goalIds, recurringIds);
+
+  const recentCategoryIds = tx.type === 'transfer'
     ? state.settings.recentCategoryIds
-    : recordRecentCategory(state.settings.recentCategoryIds, categoryId);
+    : recordRecentCategory(state.settings.recentCategoryIds, tx.categoryId);
 
   const nextState = {
     ...state,
@@ -126,6 +137,38 @@ export function createTransaction(state, input) {
     transactions: [tx, ...state.transactions],
   };
   return { state: nextState, transaction: tx };
+}
+
+export function createTransactionsBatch(state, inputs) {
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    return { state, transactions: [] };
+  }
+  const activeAccounts = new Set(state.accounts.filter((a) => !a.archived).map((a) => a.id));
+  const activeCategories = new Map(state.categories.filter((c) => !c.archived).map((c) => [c.id, c]));
+  const goalIds = new Set(state.goals.map((g) => g.id));
+  const recurringIds = new Set(state.recurring.map((r) => r.id));
+
+  const created = [];
+  let recentCategoryIds = state.settings.recentCategoryIds;
+  for (const input of inputs) {
+    const tx = buildValidatedTransaction(state, input, activeAccounts, activeCategories, goalIds, recurringIds);
+    created.push(tx);
+    if (tx.type !== 'transfer') {
+      recentCategoryIds = recordRecentCategory(recentCategoryIds, tx.categoryId);
+    }
+  }
+
+  // Match sequential createTransaction prepend order: last created item ends up at index 0.
+  const prepended = created.slice().reverse();
+  const nextState = {
+    ...state,
+    settings: {
+      ...state.settings,
+      recentCategoryIds,
+    },
+    transactions: [...prepended, ...state.transactions],
+  };
+  return { state: nextState, transactions: created };
 }
 
 export function updateTransaction(state, txId, patch = {}) {
@@ -172,6 +215,16 @@ export function updateTransaction(state, txId, patch = {}) {
   const time = patch.time !== undefined ? validateTimeString(patch.time) : existing.time;
   const comment = patch.comment !== undefined ? String(patch.comment).trim() : existing.comment;
 
+  let nextGoalId = existing.goalId ?? null;
+  if (nextGoalId) {
+    const linkedGoal = state.goals.find((g) => g.id === nextGoalId);
+    const matchesGoalTransfer = type === 'transfer' && linkedGoal && linkedGoal.linkedAccountId &&
+      (accountId === linkedGoal.linkedAccountId || toAccountId === linkedGoal.linkedAccountId);
+    if (!matchesGoalTransfer) {
+      nextGoalId = null;
+    }
+  }
+
   const updated = {
     ...existing,
     type,
@@ -179,6 +232,7 @@ export function updateTransaction(state, txId, patch = {}) {
     accountId,
     toAccountId,
     categoryId,
+    goalId: nextGoalId,
     date,
     time,
     comment,
