@@ -11,7 +11,7 @@ import {
   enableDemoMode,
   saveState,
 } from './storage.js';
-import { createUndoBuffer } from './transactions.js';
+import { clearUndoBuffer, createUndoBuffer } from './transactions.js';
 import {
   MERGED_TRANSFERS_BACKUP_VERSION,
   createBackupPayload,
@@ -249,6 +249,7 @@ export async function switchDemoMode(enable, { fromOnboarding = false } = {}) {
         toastManager.show(res.message);
         return false;
       }
+      clearUndoBuffer(undoBuffer);
       app.state = res.state;
       app.demoActive = true;
       app.lastRenderedTotalBalance = null;
@@ -286,7 +287,7 @@ export async function safeTriggerDownload(filename, content, mimeType, successMe
 export async function downloadJSONBackup() {
   try {
     const payload = createBackupPayload(app.state);
-    const json = JSON.stringify(payload, null, 2);
+    const json = JSON.stringify(payload);
     const dateTag = getTodayLocalYMD();
     const msg = payload.schemaVersion === MERGED_TRANSFERS_BACKUP_VERSION
       ? (isNativeAndroid()
@@ -326,6 +327,7 @@ export function showRecoveryNotice(loaded) {
 }
 
 export function exitDemo(restored) {
+  clearUndoBuffer(undoBuffer);
   app.state = restored.state;
   app.demoActive = false;
   app.lastRenderedTotalBalance = null;

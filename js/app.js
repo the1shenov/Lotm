@@ -185,6 +185,9 @@ async function boot() {
 
   if (!isAndroid) {
     setupPWAAndServiceWorker();
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist().catch(() => {});
+    }
   }
 
   showRecoveryNotice(loaded);

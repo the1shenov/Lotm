@@ -21,6 +21,9 @@ import {
   syncNativeScreenPrivacy,
 } from '../platform.js';
 import {
+  clearUndoBuffer,
+} from '../transactions.js';
+import {
   actions,
   app,
   applyThemeAndPrefs,
@@ -32,6 +35,7 @@ import {
   safeTriggerDownload,
   switchDemoMode,
   toastManager,
+  undoBuffer,
   updateSettings,
   views,
   writeProfile,
@@ -438,6 +442,7 @@ export function renderSettingsView() {
           if (!confirmed || demo !== app.demoActive) return;
           const reset = await writeProfile((store) => resetPersonalData(store, archive), { expectedRevision });
           if (!reset) return;
+          clearUndoBuffer(undoBuffer);
           app.state = reset;
           app.lastRenderedTotalBalance = null;
           applyThemeAndPrefs();

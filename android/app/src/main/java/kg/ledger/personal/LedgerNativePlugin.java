@@ -1,6 +1,7 @@
 package kg.ledger.personal;
 
 import android.app.Activity;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -19,6 +20,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -33,12 +35,22 @@ public class LedgerNativePlugin extends Plugin {
     static final String PREF_PRIVACY_SCREEN = "privacy_screen";
     static final String PREF_THEME = "theme";
 
+    private static final String MSG_READ_FAILED =
+        "Не удалось прочитать внутреннее хранилище. Исходный файл не изменён.";
+    private static final String MSG_INVALID_SNAPSHOT =
+        "Внутреннее хранилище превышает лимит или недопустимо.";
+    private static final String MSG_STALE_REVISION =
+        "Данные изменились. Перезапустите Ledger и повторите действие.";
+    private static final String MSG_WRITE_FAILED =
+        "Не удалось подтвердить сохранение. Перезапустите Ledger.";
+    private static final String MSG_EXPORT_FAILED = "Не удалось записать выбранный файл.";
+
     private static final Object STORE_LOCK = new Object();
     private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor();
 
-    private LedgerSnapshotStore snapshotStore() {
+    private static LedgerSnapshotStore snapshotStore(Context context) {
         AtomicFile atomicFile = new AtomicFile(
-            new File(getContext().getNoBackupFilesDir(), "ledger-profiles-v1.json")
+            new File(context.getNoBackupFilesDir(), "ledger-profiles-v1.json")
         );
         return new LedgerSnapshotStore(new LedgerSnapshotStore.ByteStorage() {
             @Override
@@ -68,42 +80,93 @@ public class LedgerNativePlugin extends Plugin {
         });
     }
 
+    private static void safeReject(PluginCall call, String message, String code) {
+        try {
+            call.reject(message, code);
+        } catch (Throwable ignored) {
+            // Bridge may already be torn down; never crash the process from a rejection.
+        }
+    }
+
+    private static void safeResolve(PluginCall call, JSObject result, String failMessage, String failCode) {
+        try {
+            call.resolve(result);
+        } catch (Throwable error) {
+            safeReject(call, failMessage, failCode);
+        }
+    }
+
     @PluginMethod
     public void readProfiles(PluginCall call) {
-        synchronized (STORE_LOCK) {
-            try {
-                LedgerSnapshotStore.Snapshot current = snapshotStore().readSnapshot();
-                JSObject result = new JSObject();
-                result.put("revision", current.revision);
-                result.put("payload", current.payload);
-                call.resolve(result);
-            } catch (Exception error) {
-                call.reject("Не удалось прочитать внутреннее хранилище. Исходный файл не изменён.", "READ_FAILED");
-            }
+        final Context appContext;
+        try {
+            appContext = getContext().getApplicationContext();
+        } catch (Throwable error) {
+            safeReject(call, MSG_READ_FAILED, "READ_FAILED");
+            return;
+        }
+        try {
+            IO_EXECUTOR.execute(() -> {
+                synchronized (STORE_LOCK) {
+                    JSObject result;
+                    try {
+                        LedgerSnapshotStore.Snapshot current = snapshotStore(appContext).readSnapshot();
+                        result = new JSObject();
+                        result.put("revision", current.revision);
+                        result.put("payload", current.payload);
+                    } catch (Throwable error) {
+                        safeReject(call, MSG_READ_FAILED, "READ_FAILED");
+                        return;
+                    }
+                    safeResolve(call, result, MSG_READ_FAILED, "READ_FAILED");
+                }
+            });
+        } catch (Throwable error) {
+            safeReject(call, MSG_READ_FAILED, "READ_FAILED");
         }
     }
 
     @PluginMethod
     public void writeProfiles(PluginCall call) {
-        String payload = call.getString("payload");
-        Integer expected = call.getInt("revision");
-        if (payload == null || expected == null || expected < 0 || expected == Integer.MAX_VALUE) {
-            call.reject("Внутреннее хранилище превышает лимит или недопустимо.", "INVALID_SNAPSHOT");
+        final String payload;
+        final Integer expected;
+        final Context appContext;
+        try {
+            payload = call.getString("payload");
+            expected = call.getInt("revision");
+            appContext = getContext().getApplicationContext();
+        } catch (Throwable error) {
+            safeReject(call, MSG_WRITE_FAILED, "WRITE_FAILED");
             return;
         }
-        synchronized (STORE_LOCK) {
-            try {
-                int nextRevision = snapshotStore().writeSnapshot(payload, expected);
-                JSObject result = new JSObject();
-                result.put("revision", nextRevision);
-                call.resolve(result);
-            } catch (LedgerSnapshotStore.InvalidSnapshotException error) {
-                call.reject("Внутреннее хранилище превышает лимит или недопустимо.", "INVALID_SNAPSHOT");
-            } catch (LedgerSnapshotStore.StaleRevisionException error) {
-                call.reject("Данные изменились. Перезапустите Ledger и повторите действие.", "STALE_REVISION");
-            } catch (Exception error) {
-                call.reject("Не удалось подтвердить сохранение. Перезапустите Ledger.", "WRITE_FAILED");
-            }
+        if (payload == null || expected == null || expected < 0 || expected == Integer.MAX_VALUE) {
+            safeReject(call, MSG_INVALID_SNAPSHOT, "INVALID_SNAPSHOT");
+            return;
+        }
+        final int expectedRevision = expected;
+        try {
+            IO_EXECUTOR.execute(() -> {
+                synchronized (STORE_LOCK) {
+                    JSObject result;
+                    try {
+                        int nextRevision = snapshotStore(appContext).writeSnapshot(payload, expectedRevision);
+                        result = new JSObject();
+                        result.put("revision", nextRevision);
+                    } catch (LedgerSnapshotStore.InvalidSnapshotException error) {
+                        safeReject(call, MSG_INVALID_SNAPSHOT, "INVALID_SNAPSHOT");
+                        return;
+                    } catch (LedgerSnapshotStore.StaleRevisionException error) {
+                        safeReject(call, MSG_STALE_REVISION, "STALE_REVISION");
+                        return;
+                    } catch (Throwable error) {
+                        safeReject(call, MSG_WRITE_FAILED, "WRITE_FAILED");
+                        return;
+                    }
+                    safeResolve(call, result, MSG_WRITE_FAILED, "WRITE_FAILED");
+                }
+            });
+        } catch (Throwable error) {
+            safeReject(call, MSG_WRITE_FAILED, "WRITE_FAILED");
         }
     }
 
@@ -131,6 +194,26 @@ public class LedgerNativePlugin extends Plugin {
         }
     }
 
+    /**
+     * Opens the SAF destination with truncation ("wt"); falls back to "w" for
+     * DocumentsProviders that reject or do not support the truncate mode.
+     */
+    private static OutputStream openExportStream(ContentResolver resolver, Uri uri) throws IOException {
+        OutputStream out = null;
+        try {
+            out = resolver.openOutputStream(uri, "wt");
+        } catch (FileNotFoundException | IllegalArgumentException | UnsupportedOperationException error) {
+            out = null;
+        }
+        if (out == null) {
+            out = resolver.openOutputStream(uri, "w");
+        }
+        if (out == null) {
+            throw new IOException("destination unavailable");
+        }
+        return out;
+    }
+
     @ActivityCallback
     private void documentCreated(PluginCall call, ActivityResult result) {
         if (call == null) return;
@@ -144,23 +227,22 @@ public class LedgerNativePlugin extends Plugin {
         }
         final Context appContext = getContext().getApplicationContext();
         final String text = call.getString("text", "");
-        IO_EXECUTOR.execute(() -> {
-            boolean written = false;
-            try (OutputStream out = appContext.getContentResolver().openOutputStream(uri, "wt")) {
-                if (out == null) throw new IOException("destination unavailable");
-                out.write(text.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                written = true;
-            } catch (Exception error) {
-                call.reject("Не удалось записать выбранный файл.", "EXPORT_FAILED");
-                return;
-            }
-            if (written) {
+        try {
+            IO_EXECUTOR.execute(() -> {
+                try (OutputStream out = openExportStream(appContext.getContentResolver(), uri)) {
+                    out.write(text.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                } catch (Throwable error) {
+                    safeReject(call, MSG_EXPORT_FAILED, "EXPORT_FAILED");
+                    return;
+                }
                 JSObject answer = new JSObject();
                 answer.put("saved", true);
-                call.resolve(answer);
-            }
-        });
+                safeResolve(call, answer, MSG_EXPORT_FAILED, "EXPORT_FAILED");
+            });
+        } catch (Throwable error) {
+            safeReject(call, MSG_EXPORT_FAILED, "EXPORT_FAILED");
+        }
     }
 
     @PluginMethod

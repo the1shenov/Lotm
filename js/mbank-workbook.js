@@ -12,7 +12,7 @@ function headerColumns(row) {
   const names = row.map(label);
   const find = (re) => names.findIndex((name) => re.test(name));
   return {
-    dateCol: find(/^(?:дата\b|дата(?:\s|$)|date\b)/u),
+    dateCol: find(/^(?:дата(?:\s|:|$)|date\b)/u),
     partyCol: find(/^(?:получатель|плательщик|контрагент|отправитель|recipient|payer|counterparty)/u),
     debitCol: find(/^(?:дебет|списание|debit)/u),
     creditCol: find(/^(?:кредит|зачисление|credit)/u),
@@ -203,7 +203,7 @@ export function parseMBankWorkbook(bytes, XLSX) {
         continue;
       }
       if (i <= header) continue;
-      if (/^(?:зачисления|списания) за период|^итого\b|^итого\s*:/iu.test(head)) {
+      if (/^(?:зачисления|списания) за период|^итого(?:\s|:|$)/iu.test(head)) {
         footer = true;
         continue;
       }

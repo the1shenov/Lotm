@@ -263,6 +263,12 @@ export function createUndoBuffer(maxItems = 10) {
   };
 }
 
+export function clearUndoBuffer(undoBuffer) {
+  if (undoBuffer && Array.isArray(undoBuffer.stack)) {
+    undoBuffer.stack.length = 0;
+  }
+}
+
 export function deleteTransactionWithUndo(state, txId, undoBuffer) {
   const idx = state.transactions.findIndex((t) => t.id === txId);
   if (idx === -1) {
@@ -270,9 +276,10 @@ export function deleteTransactionWithUndo(state, txId, undoBuffer) {
   }
   const removed = state.transactions[idx];
   const transactions = state.transactions.filter((t) => t.id !== txId);
+  const snapshot = { tx: { ...removed }, index: idx, deletedAt: Date.now() };
 
   if (undoBuffer) {
-    undoBuffer.stack.push({ tx: { ...removed }, index: idx, deletedAt: Date.now() });
+    undoBuffer.stack.push(snapshot);
     if (undoBuffer.stack.length > undoBuffer.maxItems) {
       undoBuffer.stack.shift();
     }
@@ -281,6 +288,7 @@ export function deleteTransactionWithUndo(state, txId, undoBuffer) {
   return {
     state: { ...state, transactions },
     removed,
+    snapshot,
   };
 }
 
@@ -288,21 +296,42 @@ export function undoLastDelete(state, undoBuffer) {
   if (!undoBuffer || undoBuffer.stack.length === 0) {
     throw new Error('Нет удалённых операций для восстановления');
   }
-  const snapshot = undoBuffer.stack.pop();
-  const tx = snapshot.tx;
+  const snapshot = undoBuffer.stack[undoBuffer.stack.length - 1];
+  const rawTx = snapshot.tx;
 
-  if (!state.accounts.some((a) => a.id === tx.accountId)) {
+  if (!state.accounts.some((a) => a.id === rawTx.accountId)) {
     throw new Error('Невозможно восстановить операцию: исходный счёт был удалён');
   }
-  if (tx.type === 'transfer' && !state.accounts.some((a) => a.id === tx.toAccountId)) {
+  if (rawTx.type === 'transfer' && !state.accounts.some((a) => a.id === rawTx.toAccountId)) {
     throw new Error('Невозможно восстановить перевод: счёт получателя был удалён');
   }
-  if (tx.type !== 'transfer' && !state.categories.some((c) => c.id === tx.categoryId)) {
+  if (rawTx.type !== 'transfer' && !state.categories.some((c) => c.id === rawTx.categoryId)) {
     throw new Error('Невозможно восстановить операцию: категория была удалена');
   }
 
+  // Sanitize optional links so restoring after a goal/recurring deletion stays valid.
+  let nextGoalId = rawTx.goalId ?? null;
+  if (nextGoalId) {
+    const linkedGoal = state.goals.find((g) => g.id === nextGoalId);
+    const matchesGoalTransfer = rawTx.type === 'transfer' && linkedGoal && linkedGoal.linkedAccountId &&
+      (rawTx.accountId === linkedGoal.linkedAccountId || rawTx.toAccountId === linkedGoal.linkedAccountId);
+    if (!matchesGoalTransfer) {
+      nextGoalId = null;
+    }
+  }
+  const nextRecurringId = rawTx.recurringId && state.recurring.some((r) => r.id === rawTx.recurringId)
+    ? rawTx.recurringId
+    : null;
+  const tx = {
+    ...rawTx,
+    goalId: nextGoalId,
+    recurringId: nextRecurringId,
+  };
+
+  undoBuffer.stack.pop();
+
   if (state.transactions.some((t) => t.id === tx.id)) {
-    return { state, restored: tx };
+    return { state, restored: tx, snapshot };
   }
 
   const transactions = state.transactions.slice();
@@ -312,6 +341,7 @@ export function undoLastDelete(state, undoBuffer) {
   return {
     state: { ...state, transactions },
     restored: tx,
+    snapshot,
   };
 }
 

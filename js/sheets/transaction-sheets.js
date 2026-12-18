@@ -422,23 +422,29 @@ export function openTransactionSheet({ defaultType = 'expense', editTxId = null,
             text: 'Удалить операцию',
             onClick: async () => {
               const res = deleteTransactionWithUndo(app.state, editingTx.id, undoBuffer);
-              if (await commitState(res.state, { animateBalance: true })) {
-                haptic(14, app.state.settings.animations);
-                close();
-                toastManager.show('Операция удалена', {
-                  actionLabel: 'Отменить',
-                  durationMs: 6500,
-                  onAction: async () => {
-                    try {
-                      const undoRes = undoLastDelete(app.state, undoBuffer);
-                      if (!await commitState(undoRes.state, { animateBalance: true })) return;
-                      toastManager.show('Операция восстановлена');
-                    } catch (err) {
-                      toastManager.show(err.message);
-                    }
-                  },
-                });
+              if (!await commitState(res.state, { animateBalance: true })) {
+                const idx = undoBuffer.stack.lastIndexOf(res.snapshot);
+                if (idx !== -1) undoBuffer.stack.splice(idx, 1);
+                return;
               }
+              haptic(14, app.state.settings.animations);
+              close();
+              toastManager.show('Операция удалена', {
+                actionLabel: 'Отменить',
+                durationMs: 6500,
+                onAction: async () => {
+                  try {
+                    const undoRes = undoLastDelete(app.state, undoBuffer);
+                    if (!await commitState(undoRes.state, { animateBalance: true })) {
+                      if (undoRes.snapshot) undoBuffer.stack.push(undoRes.snapshot);
+                      return;
+                    }
+                    toastManager.show('Операция восстановлена');
+                  } catch (err) {
+                    toastManager.show(err.message);
+                  }
+                },
+              });
             },
           }),
         );

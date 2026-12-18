@@ -289,8 +289,9 @@ suite('PWA & Security Integrity Checks', () => {
       };
     };
 
-    // Pre-populate a sibling app cache on the same origin AND an older version of this app's cache
+    // Pre-populate a sibling app cache on the same origin, a prefix-colliding sibling cache, AND an older version of this app's cache
     cacheStorage.set('pf-cache-sibling-v1.0.0', new Map([['https://example.test/sibling/index.html', 'sibling']]));
+    cacheStorage.set('pf-cache-Lotm-test-v1.0.0', new Map([['https://example.test/Lotm-test/index.html', 'prefix-sibling']]));
     cacheStorage.set('pf-cache-Lotm-v1.0.0', new Map([['https://example.test/Lotm/index.html', 'old']]));
 
     const listeners = new Map();
@@ -351,10 +352,18 @@ suite('PWA & Security Integrity Checks', () => {
     await runEvent('install');
     await runEvent('activate');
 
-    // Sibling app cache MUST survive; old Lotm cache MUST be cleaned up
+    // Sibling app caches (including prefix-colliding Lotm-test) MUST survive; old Lotm cache MUST be cleaned up
     assert.equal(cacheStorage.has('pf-cache-sibling-v1.0.0'), true);
+    assert.equal(cacheStorage.has('pf-cache-Lotm-test-v1.0.0'), true);
     assert.equal(cacheStorage.has('pf-cache-Lotm-v1.0.0'), false);
     assert.equal(cacheStorage.has('pf-cache-Lotm-v1.1.0'), true);
+
+    // Navigating to /Lotm (without trailing slash) MUST serve the cached app shell instead of bypassing SW
+    const rootNoSlashNav = await runEvent('fetch', {
+      request: { method: 'GET', mode: 'navigate', url: 'https://example.test/Lotm' },
+    });
+    assert.ok(rootNoSlashNav, 'rootNoSlash navigation must be intercepted');
+    assert.match(rootNoSlashNav.headers.get('content-type'), /text\/html/);
 
     // Navigating directly to /Lotm/manifest.json MUST NOT overwrite /Lotm/index.html shell
     const manifestNav = await runEvent('fetch', {
