@@ -14,6 +14,7 @@ import {
 import { MBANK_MAX_BYTES } from '../mbank-workbook.js';
 import { clearNode, el, openConfirmDialog } from '../ui.js';
 import { getStorageSession, isNativeAndroid } from '../platform.js';
+import { clearUndoBuffer } from '../transactions.js';
 import {
   app,
   commitState,
@@ -23,6 +24,7 @@ import {
   safeTriggerDownload,
   sheetManager,
   toastManager,
+  undoBuffer,
   writeProfile,
 } from '../store.js';
 
@@ -157,6 +159,7 @@ export function openBackupRestorePreviewSheet(jsonText) {
                 }
               : migratedState;
             if (await commitState(stateToCommit, { animateBalance: true })) {
+              clearUndoBuffer(undoBuffer);
               close();
               toastManager.show('Данные успешно восстановлены из резервной копии');
             }

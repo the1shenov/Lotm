@@ -213,7 +213,7 @@ export function previewAndValidateBackup(jsonString) {
   }
 }
 
-function splitCSVRecords(text, delimiter) {
+function splitCSVRecords(text, delimiter, { sample = false } = {}) {
   const rows = [];
   let row = [];
   let cell = '';
@@ -228,6 +228,10 @@ function splitCSVRecords(text, delimiter) {
           i += 1;
         } else {
           inQuotes = false;
+          const next = text[i + 1];
+          if (!sample && next !== undefined && next !== delimiter && next !== '\r' && next !== '\n') {
+            throw new Error('Лишние символы после закрывающей кавычки в CSV');
+          }
         }
       } else {
         cell += ch;
@@ -240,15 +244,11 @@ function splitCSVRecords(text, delimiter) {
     } else if (ch === delimiter) {
       row.push(cell);
       cell = '';
-    } else if (ch === '\r') {
-      if (text[i + 1] === '\n') i += 1;
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
       row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = '';
-    } else if (ch === '\n') {
-      row.push(cell);
-      rows.push(row);
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+      if (sample && rows.length === 5) return rows;
       row = [];
       cell = '';
     } else {
@@ -256,32 +256,26 @@ function splitCSVRecords(text, delimiter) {
     }
   }
 
-  if (cell.length > 0 || row.length > 0) {
-    row.push(cell);
-    rows.push(row);
-  }
-
-  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+  if (!sample && inQuotes) throw new Error('Незакрытая кавычка в CSV');
+  row.push(cell);
+  if (row.some((c) => c.trim() !== '')) rows.push(row);
+  return rows;
 }
 
 function detectCSVDelimiter(text) {
-  const sampleLines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .slice(0, 5);
-
+  // Sample complete records. Only the chosen delimiter can validate closing quotes.
   const candidates = [';', ',', '\t'];
   let bestDelimiter = ';';
   let bestScore = -1;
 
   for (const delim of candidates) {
-    const counts = sampleLines.map((line) => splitCSVRecords(line, delim)[0]?.length || 1);
+    const counts = splitCSVRecords(text, delim, { sample: true }).map((row) => row.length);
     const maxCols = Math.max(...counts, 1);
     if (maxCols <= 1) continue;
     const minCols = Math.min(...counts);
     const consistencyBonus = minCols === maxCols ? 10 : 0;
-    const score = maxCols + consistencyBonus;
+    // A malformed field later in the sample can contain many unrelated separators.
+    const score = counts[0] + consistencyBonus;
     if (score > bestScore) {
       bestScore = score;
       bestDelimiter = delim;
@@ -326,15 +320,19 @@ export function parseFlexibleCSVDate(raw) {
 
 export function guessCSVColumnMapping(headers) {
   const lower = headers.map((h) => h.toLowerCase());
-  const findCol = (patterns) => lower.findIndex((h) => patterns.some((p) => h.includes(p)));
+  const matches = (header, patterns) => patterns.some((pattern) => header.includes(pattern));
+  const findCol = (patterns) => lower.findIndex((header) => matches(header, patterns));
+  const debit = ['дебет', 'расход', 'списан', 'debit'];
+  const credit = ['кредит', 'приход', 'поступлен', 'доход', 'зачисл', 'credit'];
+  const amount = ['сумма', 'amount', 'итого', 'sum'];
 
   return {
     dateCol: Math.max(0, findCol(['дата', 'date'])),
     timeCol: findCol(['время', 'time']),
     currencyCol: findCol(['валюта', 'currency']),
-    amountCol: findCol(['сумма', 'amount', 'итого', 'sum']),
-    debitCol: findCol(['дебет', 'расход', 'списание', 'debit']),
-    creditCol: findCol(['кредит', 'приход', 'поступление', 'доход', 'зачисление', 'credit']),
+    amountCol: lower.findIndex((h) => matches(h, amount) && !matches(h, debit) && !matches(h, credit)),
+    debitCol: findCol(debit),
+    creditCol: findCol(credit),
     typeCol: findCol(['тип', 'вид', 'операция', 'type']),
     categoryCol: findCol(['категория', 'category']),
     commentCol: findCol(['комментар', 'описание', 'назначение', 'детали', 'comment', 'desc']),
@@ -398,8 +396,12 @@ function normalizeThousandsGrouping(text) {
 function readBankAmount(raw, currency, allowZero) {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) throw new Error('Некорректный формат суммы');
+    const scaled = raw * 100;
+    const rounded = Math.round(scaled);
+    // Excel may store a whole number of tyiyn with a tiny binary rounding error.
+    const normalized = Math.abs(scaled - rounded) < 1e-7 ? rounded / 100 : raw;
     return {
-      amount: parseAmountToTyiyn(String(raw), { allowZero, allowNegative: true }),
+      amount: parseAmountToTyiyn(String(normalized), { allowZero, allowNegative: true }),
       explicitPlus: false,
     };
   }
@@ -429,6 +431,29 @@ function duplicateKey(tx) {
     (tx.comment || '').trim().toLowerCase()]);
 }
 
+function createCSVDuplicateMatcher(transactions, deduplicateWithinFile) {
+  const existingCounts = new Map();
+  for (const tx of transactions) {
+    const key = duplicateKey(tx);
+    existingCounts.set(key, (existingCounts.get(key) || 0) + 1);
+  }
+  const seenInFile = new Set();
+  return (draft) => {
+    const key = duplicateKey(draft);
+    const remaining = existingCounts.get(key) || 0;
+    if (remaining > 0) {
+      existingCounts.set(key, remaining - 1);
+      return 'existing';
+    }
+    // Only new occurrences participate in within-file deduplication.
+    if (deduplicateWithinFile) {
+      if (seenInFile.has(key)) return 'file';
+      seenInFile.add(key);
+    }
+    return null;
+  };
+}
+
 export function previewBankCSVImport(rows, mapping, state) {
   const targetAccountId = mapping?.targetAccountId;
   if (!targetAccountId || !state.accounts.some((a) => a.id === targetAccountId && !a.archived)) {
@@ -446,13 +471,7 @@ export function previewBankCSVImport(rows, mapping, state) {
     catLookup.set(`${cat.type}:${cat.name.trim().toLowerCase()}`, cat.id);
   }
 
-  const existingCounts = new Map();
-  for (const tx of state.transactions) {
-    const key = duplicateKey(tx);
-    existingCounts.set(key, (existingCounts.get(key) || 0) + 1);
-  }
-  const seenInFile = new Set();
-  const deduplicateWithinFile = mapping?.deduplicateWithinFile !== false;
+  const matchDuplicate = createCSVDuplicateMatcher(state.transactions, mapping.deduplicateWithinFile !== false);
   const currency = state.settings.currencyCode;
 
   let headerCurrencyError = null;
@@ -503,7 +522,10 @@ export function previewBankCSVImport(rows, mapping, state) {
         const { amount, explicitPlus } = readBankAmount(row[mapping.amountCol], currency, false);
         const signType = amount < 0 ? 'expense' : explicitPlus ? 'income' : null;
         if (typeHint && signType && typeHint !== signType) throw new Error('Тип противоречит знаку суммы');
-        txType = typeHint || signType || mapping.defaultType || 'income';
+        txType = typeHint || signType || mapping.defaultType;
+        if (txType !== 'income' && txType !== 'expense') {
+          throw new Error('Для суммы без знака укажите тип операции или выберите колонку дебета или кредита');
+        }
         amountTyiyn = Math.abs(amount);
       } else {
         const hasDebit = mapping.debitCol >= 0;
@@ -542,20 +564,17 @@ export function previewBankCSVImport(rows, mapping, state) {
       }
 
       if (typeHint && txType !== typeHint) throw new Error('Тип противоречит направлению операции');
-      const key = duplicateKey({ accountId: targetAccountId, type: txType, ...parsedDate, amount: amountTyiyn, comment });
-      const remainingExisting = existingCounts.get(key) || 0;
-      let isDuplicate = false;
-      let duplicateSource = null;
-      if (remainingExisting > 0) {
-        existingCounts.set(key, remainingExisting - 1);
-        isDuplicate = true;
-        duplicateSource = 'existing';
-      } else if (deduplicateWithinFile && seenInFile.has(key)) {
-        isDuplicate = true;
-        duplicateSource = 'file';
-      }
-      seenInFile.add(key);
-
+      const txDraft = {
+        type: txType,
+        amount: amountTyiyn,
+        accountId: targetAccountId,
+        categoryId,
+        date: parsedDate.date,
+        time: parsedDate.time,
+        comment,
+      };
+      const duplicateSource = matchDuplicate(txDraft);
+      const isDuplicate = duplicateSource !== null;
       if (isDuplicate) duplicateCount += 1;
       validCount += 1;
 
@@ -565,15 +584,7 @@ export function previewBankCSVImport(rows, mapping, state) {
         error: null,
         isDuplicate,
         duplicateSource,
-        txDraft: {
-          type: txType,
-          amount: amountTyiyn,
-          accountId: targetAccountId,
-          categoryId,
-          date: parsedDate.date,
-          time: parsedDate.time,
-          comment,
-        },
+        txDraft,
       });
     } catch (err) {
       errorCount += 1;
@@ -597,12 +608,7 @@ export function previewBankCSVImport(rows, mapping, state) {
 }
 
 export function applyBankCSVImport(state, previewItems, { skipDuplicates = true, deduplicateWithinFile = true } = {}) {
-  const existingCounts = new Map();
-  for (const tx of state.transactions) {
-    const key = duplicateKey(tx);
-    existingCounts.set(key, (existingCounts.get(key) || 0) + 1);
-  }
-  const seenInFile = new Set();
+  const matchDuplicate = skipDuplicates ? createCSVDuplicateMatcher(state.transactions, deduplicateWithinFile) : null;
   const draftsToCreate = [];
   let skippedDuplicates = 0;
   let skippedErrors = 0;
@@ -612,19 +618,10 @@ export function applyBankCSVImport(state, previewItems, { skipDuplicates = true,
       skippedErrors += 1;
       continue;
     }
-    const key = duplicateKey(item.txDraft);
-    const remainingExisting = existingCounts.get(key) || 0;
-    if (skipDuplicates && remainingExisting > 0) {
-      existingCounts.set(key, remainingExisting - 1);
-      if (deduplicateWithinFile) seenInFile.add(key);
+    if (matchDuplicate?.(item.txDraft)) {
       skippedDuplicates += 1;
       continue;
     }
-    if (skipDuplicates && deduplicateWithinFile && seenInFile.has(key)) {
-      skippedDuplicates += 1;
-      continue;
-    }
-    seenInFile.add(key);
     draftsToCreate.push(item.txDraft);
   }
 

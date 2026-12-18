@@ -124,6 +124,52 @@ suite('Import/Export — Universal Bank CSV Parser & Column Mapping', () => {
     assert.deepEqual(parseFlexibleCSVDate('2026-12-05'), { date: '2026-12-05', time: '' });
   });
 
+  test('rejects broken CSV quotes and preserves escaped quotes and multiline fields', () => {
+    for (const delimiter of [';', ',', '\t']) {
+      const start = '"Дата"' + delimiter + '"Описание"\r\n06.12.2026' + delimiter;
+      for (const options of [{}, { delimiter }]) {
+        assert.throws(() => parseCSVText(start + '"Кофе\nещё строка', options), /незакрыт.*кавыч/i);
+        assert.throws(() => parseCSVText(start + '"Кофе"x', options), /после закрывающей кавычки/i);
+        const parsed = parseCSVText(start + '"Кофе ""Арома""\nс молоком"\r\n', options);
+        assert.deepEqual(parsed.rows, [['06.12.2026', 'Кофе "Арома"\nс молоком']]);
+      }
+    }
+  });
+
+  test('auto-detection does not mask quote errors when a broken field contains other delimiters', () => {
+    const start = 'Дата,Сумма,Описание\n06.12.2026,"45';
+    assert.throws(() => parseCSVText(start + ';магазин;чек;покупка'), /незакрыт.*кавыч/i);
+    assert.throws(() => parseCSVText(start + '"x;магазин;чек;покупка'), /после закрывающей кавычки/i);
+  });
+
+  test('keeps directional amount headers out of the general amount column', () => {
+    const state = seedImportExportState();
+    for (const credit of ['Сумма зачисления', 'Сумма поступлений']) {
+      const headers = ['Дата', 'Сумма списания', credit];
+      const guess = guessCSVColumnMapping(headers);
+      assert.equal(guess.amountCol, -1);
+      assert.equal(guess.debitCol, 1);
+      assert.equal(guess.creditCol, 2);
+      const preview = previewBankCSVImport([['06.12.2026', '20', ''], ['06.12.2026', '', '30']],
+        { ...guess, headers, targetAccountId: state.accounts[0].id }, state);
+      assert.deepEqual(preview.items.map((item) => item.txDraft.type), ['expense', 'income']);
+    }
+    assert.equal(guessCSVColumnMapping(['Debit amount', 'Credit amount', 'Amount']).amountCol, 2);
+  });
+
+  test('unsigned CSV amounts require a direction, explicit signs and type hints override defaults', () => {
+    const state = seedImportExportState();
+    const mapping = { dateCol: 0, amountCol: 1, typeCol: 2, targetAccountId: state.accounts[0].id };
+    const row = ['06.12.2026', '45,50'];
+    const ambiguous = previewBankCSVImport([row], mapping, state);
+    assert.equal(ambiguous.errorCount, 1);
+    assert.match(ambiguous.items[0].error, /без знака/i);
+    assert.equal(applyBankCSVImport(state, ambiguous.items).importedCount, 0);
+    const rows = [row, [...row, 'Доход'], [row[0], '+45'], [row[0], '-45']];
+    const preview = previewBankCSVImport(rows, { ...mapping, defaultType: 'expense' }, state);
+    assert.deepEqual(preview.items.map((item) => item.txDraft.type), ['expense', 'income', 'income', 'expense']);
+  });
+
   test('maps bank CSV columns, detects duplicates, and imports valid rows safely', () => {
     let state = seedImportExportState();
     const accId = state.accounts[0].id;
@@ -191,7 +237,7 @@ suite('Import — financial data integrity', () => {
 
   test('checks currency in amount, header and currency column, and respects signed amounts', () => {
     const state = seedImportExportState();
-    const mapping = { dateCol: 0, amountCol: 1, currencyCol: 2, typeCol: 3, targetAccountId: state.accounts[0].id };
+    const mapping = { dateCol: 0, amountCol: 1, currencyCol: 2, typeCol: 3, defaultType: 'income', targetAccountId: state.accounts[0].id };
     const rows = [
       ['2026-12-04', '10 сом', 'KGS'], ['2026-12-04', '-10', 'сом'],
       ['2026-12-04', '10 USD', 'KGS'], ['2026-12-04', '10', 'EUR'],
@@ -205,6 +251,19 @@ suite('Import — financial data integrity', () => {
     assert.equal(previewBankCSVImport([['2026-12-04', '20 €']], {...mapping, amountCol: -1, debitCol: 1}, state).errorCount, 1);
   });
 
+  test('existing occurrences do not consume the first new CSV occurrence', () => {
+    const state = seedImportExportState();
+    const mapping = { dateCol: 0, amountCol: 1, targetAccountId: state.accounts[0].id };
+    const row = ['2026-12-04', '-30'];
+    const seeded = applyBankCSVImport(state, previewBankCSVImport([row], mapping, state).items).state;
+    const preview = previewBankCSVImport([row, row, row], mapping, seeded);
+    assert.deepEqual(preview.items.map((item) => item.duplicateSource), ['existing', null, 'file']);
+    const applied = applyBankCSVImport(seeded, preview.items);
+    assert.equal(applied.importedCount, 1);
+    assert.equal(applied.skippedDuplicates, 2);
+    assert.equal(applyBankCSVImport(applied.state, preview.items.slice(0, 2)).importedCount, 0);
+  });
+
   test('checks duplicates within a file and against current data at apply time', () => {
     const state = seedImportExportState();
     const mapping = { dateCol: 0, timeCol: 1, amountCol: 2, commentCol: 3, targetAccountId: state.accounts[0].id };
@@ -213,7 +272,9 @@ suite('Import — financial data integrity', () => {
     assert.equal(preview.duplicateCount, 1);
     const initial = applyBankCSVImport(state, preview.items.slice(0, 1));
     const next = applyBankCSVImport(initial.state, preview.items);
-    assert.equal(next.importedCount, 2);
+    // One existing match leaves the second identical row available for import.
+    assert.equal(next.importedCount, 3);
+    assert.equal(next.skippedDuplicates, 1);
     assert.equal(applyBankCSVImport(next.state, preview.items).importedCount, 0);
     assert.equal(applyBankCSVImport(state, preview.items, { skipDuplicates: false }).importedCount, 4);
   });
@@ -237,6 +298,7 @@ suite('CSV — strict dates', () => {
       amountCol: 1,
       commentCol: 2,
       targetAccountId: accId,
+      defaultType: 'income',
       deduplicateWithinFile: false,
     };
     const sameDayRow = ['2026-12-04', '-1 500,00 сом.', 'Проезд'];

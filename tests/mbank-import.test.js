@@ -10,11 +10,11 @@ const HEADER = ['Дата', 'Получатель/Плательщик', 'Деб
 const SHOP = ['03.12.2026 09:10', 'Тестовый магазин', '17,00', '0,00', 'QR'];
 const CREDIT = ['03.12.2026 12:20', 'Тестовый плательщик', 0, '50,02', 'Пополнение'];
 
-function book(operations, { format = 'xlsx', opening = '100,00', closing = '133,02', currency = 'KGS', currencyRow, date1904 = false } = {}) {
+function book(operations, { format = 'xlsx', opening = '100,00', closing = '133,02', currency = 'KGS', currencyRow, header = HEADER, date1904 = false } = {}) {
   const workbook = XLSX.utils.book_new();
   workbook.Workbook = { WBProps: { date1904 } };
   const rows = [
-    [], ['Синтетическая выписка'], [], currencyRow ?? [`Валюта: ${currency}`], HEADER,
+    [], ['Синтетическая выписка'], [], currencyRow ?? [`Валюта: ${currency}`], header,
     ...operations, [],
     ['Средства на начало периода:', null, opening],
     ['Списания за период:', null, '17,00'],
@@ -121,7 +121,10 @@ suite('Импорт MBank', () => {
     }).state;
     const p = preview([SHOP, SHOP], manual, id);
     assert.deepEqual(p.items.map((item) => item.duplicateMatch?.kind), ['possible', undefined]);
-    assert.equal(applyMBankImport(manual, p).importedCount, 1);
+    const defaults = applyMBankImport(manual, p);
+    assert.equal(defaults.importedCount, 1);
+    assert.equal(defaults.skippedDuplicates, 1);
+    assert.equal(applyMBankImport(manual, p, new Map([[6, { include: true }]])).importedCount, 2);
     assert.equal(applyMBankImport(manual, p, new Map([[6, { include: true }], [7, { include: false }]])).importedCount, 1);
     assert.equal(manual.transactions.length, 1);
   });
@@ -145,6 +148,34 @@ suite('Импорт MBank', () => {
     assert.equal(preview([SHOP], state, id, { closing: 'ошибка' }).reconciliation.status, 'invalid');
     assert.throws(() => preview([SHOP], state, id, { currency: 'USD' }), /отличается/);
     assert.throws(() => parseMBankWorkbook(new Uint8Array([1, 2, 3]), XLSX), /не похож/);
+  });
+
+  test('распознаёт заголовок «Дата:» и итоговые строки без обязательного двоеточия', () => {
+    const { state, id } = ledger();
+    const header = ['Дата:', ...HEADER.slice(1)];
+    assert.equal(preview([SHOP], state, id, { header }).validCount, 1);
+    for (const footer of ['Итого', 'Итого за период', 'Итого:']) {
+      const summary = [footer, null, '17,00', '0,00'];
+      const p = preview([SHOP, summary, ['04.12.2026']], state, id);
+      assert.equal(p.items.length, 1);
+      assert.equal(p.errorCount, 0);
+      assert.throws(() => preview([SHOP, summary, CREDIT], state, id), /После итоговой строки/);
+    }
+  });
+
+  test('устраняет погрешность Excel только в числовых ячейках при точности до тыйына', () => {
+    const { state, id } = ledger();
+    const noisy = 99.99000000000001;
+    const rows = [
+      [SHOP[0], SHOP[1], -noisy, 0, 'QR'],
+      [CREDIT[0], CREDIT[1], 0, 1234.5599999999999, 'Пополнение'],
+    ];
+    const p = preview(rows, state, id, { opening: noisy, closing: 1234.56 });
+    assert.equal(p.errorCount, 0);
+    assert.deepEqual(p.items.map((item) => item.txDraft.amount), [9999, 123456]);
+    assert.equal(p.reconciliation.status, 'matched');
+    const invalid = [String(noisy), 1.234, 1.23000001].map((value) => [SHOP[0], SHOP[1], value, 0, 'QR']);
+    assert.equal(preview(invalid, state, id).errorCount, invalid.length);
   });
 
   test('игнорирует служебную строку с датой после футера, поддерживает (-17,00) и блокирует ZIP-бомбу', () => {

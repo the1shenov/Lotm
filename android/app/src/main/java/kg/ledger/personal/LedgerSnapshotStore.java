@@ -1,11 +1,14 @@
 package kg.ledger.personal;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
@@ -20,6 +23,7 @@ import org.json.JSONObject;
 public final class LedgerSnapshotStore {
     public static final int MAX_BYTES = 32 * 1024 * 1024;
     private static final int MAX_WRAPPER_OVERHEAD = 2 * 1024 * 1024;
+    private static final int MAX_ENVELOPE_BYTES = MAX_BYTES + MAX_WRAPPER_OVERHEAD;
 
     public interface ByteStorage {
         File getBaseFile();
@@ -55,6 +59,33 @@ public final class LedgerSnapshotStore {
         this.storage = storage;
     }
 
+    /**
+     * JVM-only helper (java.nio.file is used here; never invoked on Android runtime paths).
+     * Replaces dst with src, preferring an atomic move, falling back to File.renameTo.
+     */
+    private static void moveReplacing(File src, File dst) throws IOException {
+        Throwable failure;
+        try {
+            try {
+                Files.move(
+                    src.toPath(),
+                    dst.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                );
+            } catch (AtomicMoveNotSupportedException ex) {
+                Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            return;
+        } catch (IOException | RuntimeException ex) {
+            failure = ex;
+        }
+        if (src.renameTo(dst)) {
+            return;
+        }
+        throw new IOException("Atomic rename failed", failure);
+    }
+
     public static ByteStorage createJvmStorage(File baseFile) {
         return new ByteStorage() {
             @Override
@@ -84,9 +115,11 @@ public final class LedgerSnapshotStore {
                     tmp.delete();
                     throw ex;
                 }
-                if (!tmp.renameTo(baseFile)) {
+                try {
+                    moveReplacing(tmp, baseFile);
+                } catch (IOException ex) {
                     tmp.delete();
-                    throw new IOException("Atomic rename failed");
+                    throw ex;
                 }
             }
         };
@@ -124,30 +157,96 @@ public final class LedgerSnapshotStore {
         }
     }
 
-    private JSONObject readEnvelope() throws IOException, JSONException {
-        try {
-            byte[] data = storage.readFully();
-            if (data.length == 0 || data.length > MAX_BYTES + MAX_WRAPPER_OVERHEAD) {
-                throw new IOException("invalid snapshot length");
-            }
-            JSONObject obj = new JSONObject(new String(data, StandardCharsets.UTF_8));
-            if (obj.getInt("format") != 1 || obj.getInt("revision") < 1) {
-                throw new JSONException("unknown profile format");
-            }
-            validateProfiles(obj.getJSONObject("profiles"));
-            return obj;
-        } catch (FileNotFoundException ex) {
-            File base = storage.getBaseFile();
-            if (base.exists()
-                || new File(base.getPath() + ".bak").exists()
-                || new File(base.getPath() + ".new").exists()) {
-                throw ex;
-            }
-            return new JSONObject()
-                .put("format", 1)
-                .put("revision", 0)
-                .put("profiles", new JSONObject());
+    private static JSONObject emptyEnvelope() throws JSONException {
+        return new JSONObject()
+            .put("format", 1)
+            .put("revision", 0)
+            .put("profiles", new JSONObject());
+    }
+
+    private static JSONObject parseEnvelope(byte[] data) throws IOException, JSONException {
+        if (data == null || data.length == 0 || data.length > MAX_ENVELOPE_BYTES) {
+            throw new IOException("invalid snapshot length");
         }
+        JSONObject obj = new JSONObject(new String(data, StandardCharsets.UTF_8));
+        if (obj.getInt("format") != 1 || obj.getInt("revision") < 1) {
+            throw new JSONException("unknown profile format");
+        }
+        validateProfiles(obj.getJSONObject("profiles"));
+        return obj;
+    }
+
+    /** Bounded read without java.nio.file (safe on all Android API levels). */
+    private static byte[] readFileBounded(File file) throws IOException {
+        long length = file.length();
+        if (length <= 0 || length > MAX_ENVELOPE_BYTES) {
+            throw new IOException("invalid snapshot length");
+        }
+        byte[] buffer = new byte[(int) length];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int offset = 0;
+            while (offset < buffer.length) {
+                int read = in.read(buffer, offset, buffer.length - offset);
+                if (read < 0) {
+                    throw new IOException("snapshot truncated during read");
+                }
+                offset += read;
+            }
+            if (in.read() != -1) {
+                throw new IOException("snapshot changed during read");
+            }
+        }
+        return buffer;
+    }
+
+    /** Returns a validated envelope from an orphaned ".new" file, or null if it is unusable. */
+    private static JSONObject tryReadPending(File pending) {
+        try {
+            if (!pending.isFile()) return null;
+            return parseEnvelope(readFileBounded(pending));
+        } catch (IOException | JSONException | RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private JSONObject recoverMissingBase(FileNotFoundException cause) throws IOException, JSONException {
+        File base = storage.getBaseFile();
+        File backup = new File(base.getPath() + ".bak");
+        File pending = new File(base.getPath() + ".new");
+
+        // A leftover backup (or a base that exists but could not be opened) must never be
+        // silently reset: surface the failure so no data is overwritten.
+        if (base.exists() || backup.exists()) {
+            throw cause;
+        }
+
+        if (pending.exists()) {
+            JSONObject recovered = tryReadPending(pending);
+            if (recovered != null) {
+                // Crash happened after fsync but before rename: promote best-effort.
+                // If promotion fails, the next atomic write rewrites ".new" and renames it anyway.
+                if (!base.exists()) {
+                    pending.renameTo(base);
+                }
+                return recovered;
+            }
+            // Orphaned, incomplete first write: discard it and start fresh.
+            if (!pending.delete() && pending.exists()) {
+                throw new IOException("unable to discard orphaned snapshot", cause);
+            }
+        }
+
+        return emptyEnvelope();
+    }
+
+    private JSONObject readEnvelope() throws IOException, JSONException {
+        byte[] data;
+        try {
+            data = storage.readFully();
+        } catch (FileNotFoundException ex) {
+            return recoverMissingBase(ex);
+        }
+        return parseEnvelope(data);
     }
 
     public Snapshot readSnapshot() throws IOException, JSONException {
@@ -182,7 +281,7 @@ public final class LedgerSnapshotStore {
             .put("profiles", values);
 
         byte[] serialized = next.toString().getBytes(StandardCharsets.UTF_8);
-        if (serialized.length > MAX_BYTES + MAX_WRAPPER_OVERHEAD) {
+        if (serialized.length > MAX_ENVELOPE_BYTES) {
             throw new InvalidSnapshotException("encoded snapshot exceeds storage limit");
         }
         byte[] expectedDigest = sha256(serialized);

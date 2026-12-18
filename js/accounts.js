@@ -286,7 +286,10 @@ export function resolveAccountDependencies(state, accountId, { goals = [], recur
           };
           next.manualContributions = [entry, ...(goal.manualContributions || [])];
         } else {
-          next.initialSaved = Math.max(0, safeAdd(goal.initialSaved, netMerged));
+          const initialSaved = safeAdd(goal.initialSaved, netMerged);
+          // Only signed transfer history can carry a deficit into future contributions.
+          if (initialSaved < 0) return { ...next, mergedTransfers: combinedMerged };
+          next.initialSaved = initialSaved;
         }
         delete next.mergedTransfers;
       } else {
@@ -370,10 +373,11 @@ export function deleteOrResolveAccount(state, accountId, resolution = null) {
     return archiveAccount(state, accountId);
   }
 
-  if (deps.hasDependencies) {
-    if (!resolution || resolution.mode !== 'transfer') {
-      throw new Error('У счёта есть операции или привязки: выберите перенос операций на другой счёт или архивацию');
-    }
+  if (deps.hasDependencies && resolution?.mode !== 'transfer') {
+    throw new Error('У счёта есть операции или привязки: выберите перенос операций на другой счёт или архивацию');
+  }
+
+  if (resolution?.mode === 'transfer') {
     const targetId = resolution.targetAccountId;
     if (!targetId || targetId === accountId) {
       throw new Error('Выберите другой счёт для переноса операций');
@@ -384,13 +388,10 @@ export function deleteOrResolveAccount(state, accountId, resolution = null) {
     }
 
     // Merge initial balance and remove self-transfers between source <-> target so total balance stays invariant
+    const initialBalance = parseInitialBalance(safeAdd(target.initialBalance, source.initialBalance));
     const nextAccounts = state.accounts
       .filter((a) => a.id !== accountId)
-      .map((a) =>
-        (a.id === targetId
-          ? { ...a, initialBalance: safeAdd(a.initialBalance, source.initialBalance) }
-          : a),
-      );
+      .map((a) => (a.id === targetId ? { ...a, initialBalance } : a));
 
     // A transfer between the merged accounts no longer moves money, but its
     // signed contribution still belongs to the goal's history.

@@ -97,6 +97,36 @@ public class LedgerSnapshotStoreTest {
     }
 
     @Test
+    public void recoversCleanlyWhenOrphanedCorruptPendingFileExistsWithoutBase() throws Exception {
+        File file = new File(tempFolder.getRoot(), "ledger-profiles-v1.json");
+        File pending = new File(file.getPath() + ".new");
+        Files.write(pending.toPath(), "{\"partial\":".getBytes(StandardCharsets.UTF_8));
+        LedgerSnapshotStore store = new LedgerSnapshotStore(LedgerSnapshotStore.createJvmStorage(file));
+
+        LedgerSnapshotStore.Snapshot snap = store.readSnapshot();
+        assertEquals(0, snap.revision);
+        assertEquals("{}", snap.payload);
+        assertFalse(pending.exists());
+    }
+
+    @Test
+    public void promotesValidOrphanedPendingFileWhenBaseMissing() throws Exception {
+        File file = new File(tempFolder.getRoot(), "ledger-profiles-v1.json");
+        File pending = new File(file.getPath() + ".new");
+        JSONObject envelope = new JSONObject()
+            .put("format", 1)
+            .put("revision", 1)
+            .put("profiles", new JSONObject().put("pf_data_v2", "{\"schemaVersion\":2}"));
+        Files.write(pending.toPath(), envelope.toString().getBytes(StandardCharsets.UTF_8));
+        LedgerSnapshotStore store = new LedgerSnapshotStore(LedgerSnapshotStore.createJvmStorage(file));
+
+        LedgerSnapshotStore.Snapshot snap = store.readSnapshot();
+        assertEquals(1, snap.revision);
+        assertEquals("{\"schemaVersion\":2}", new JSONObject(snap.payload).getString("pf_data_v2"));
+        assertTrue(file.exists());
+    }
+
+    @Test
     public void detectsReadBackCorruptionViaSha256() throws Exception {
         File file = new File(tempFolder.getRoot(), "ledger-profiles-v1.json");
         LedgerSnapshotStore store = new LedgerSnapshotStore(new LedgerSnapshotStore.ByteStorage() {

@@ -338,28 +338,39 @@ export function prefersReducedMotion() {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+const activeMoneyAnimations = new WeakMap();
+
 export function animateMoneyValue(element, fromTyiyn, toTyiyn, formatter, animationsEnabled = true) {
   if (!element) return;
+  const prevRaf = activeMoneyAnimations.get(element);
+  if (prevRaf !== undefined) {
+    cancelAnimationFrame(prevRaf);
+    activeMoneyAnimations.delete(element);
+  }
   if (!animationsEnabled || prefersReducedMotion() || fromTyiyn === toTyiyn) {
     element.textContent = formatter(toTyiyn);
     return;
   }
   const duration = 360;
   const start = performance.now();
-  const delta = toTyiyn - fromTyiyn;
+  const fromBig = BigInt(fromTyiyn);
+  const deltaBig = BigInt(toTyiyn) - fromBig;
 
   function step(now) {
     const t = Math.min(1, (now - start) / duration);
     const eased = 1 - Math.pow(1 - t, 3);
-    const current = Math.round(fromTyiyn + delta * eased);
-    element.textContent = formatter(current);
+    const scaled = BigInt(Math.round(eased * 10000));
+    const currentBig = fromBig + (deltaBig * scaled) / 10000n;
+    const current = Number(currentBig);
+    element.textContent = formatter(Number.isSafeInteger(current) ? current : toTyiyn);
     if (t < 1) {
-      requestAnimationFrame(step);
+      activeMoneyAnimations.set(element, requestAnimationFrame(step));
     } else {
+      activeMoneyAnimations.delete(element);
       element.textContent = formatter(toTyiyn);
     }
   }
-  requestAnimationFrame(step);
+  activeMoneyAnimations.set(element, requestAnimationFrame(step));
 }
 
 // Keyboard viewport handler for sticky bottom sheet footers
@@ -514,7 +525,7 @@ export class BottomSheetManager {
     dragArea.addEventListener('touchend', onTouchEnd);
 
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && activeConfirmCount === 0) {
         closeSheet();
       }
     };
@@ -576,6 +587,7 @@ function recoveryFilePicker(content, confirmButton) {
 }
 
 const activeConfirmCleanup = new WeakMap();
+let activeConfirmCount = 0;
 
 // Custom accessible modal dialog (replaces alert/confirm)
 export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'Подтвердить', cancelLabel = 'Отмена', danger = false, extraActions = [], requiredCopy = null }) {
@@ -586,13 +598,15 @@ export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'По
   return new Promise((resolve) => {
     clearNode(rootEl);
     rootEl.hidden = false;
+    activeConfirmCount += 1;
 
     let settled = false;
     const close = (result) => {
       if (settled) return;
       settled = true;
+      activeConfirmCount = Math.max(0, activeConfirmCount - 1);
       activeConfirmCleanup.delete(rootEl);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       clearNode(rootEl);
       rootEl.hidden = true;
       resolve(result);
@@ -600,9 +614,12 @@ export function openConfirmDialog(rootEl, { title, message, confirmLabel = 'По
     activeConfirmCleanup.set(rootEl, close);
 
     const onKey = (e) => {
-      if (e.key === 'Escape') close(false);
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation();
+        close(false);
+      }
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
 
     const backdrop = el('div', {
       className: 'sheet-backdrop',
