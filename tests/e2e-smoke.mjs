@@ -205,7 +205,8 @@ try {
   })()`);
   await waitFor(() => client.eval(`document.getElementById('sheet-root')?.hidden && document.getElementById('view-home')?.textContent?.includes('150,50')`), 'expense saved');
 
-  await client.eval(`[...document.querySelectorAll('#view-home button.account-pill-card')].pop().click()`);
+  await client.eval(`document.querySelector('#view-home .ledger-actions [aria-expanded]').click()`);
+  await client.eval(`document.querySelector('#view-home .ledger-more:not([hidden]) .account-pill-card').click()`);
   await waitFor(() => client.eval(`!document.getElementById('sheet-root')?.hidden && document.getElementById('sheet-root')?.textContent?.includes('Новый счёт')`), 'account sheet open');
   await client.eval(`(() => {
     const sheet = document.getElementById('sheet-root');
@@ -229,6 +230,24 @@ try {
   await client.send('Page.reload', {});
   await waitFor(() => client.eval(`Boolean(document.getElementById('view-home')?.textContent?.includes('349,50'))`), 'persisted balance 349,50');
   console.log('[E2E PASS] Transactions, accounts & reload persistence verified');
+
+  const scopeCheck = await client.eval(`(() => {
+    const home = document.getElementById('view-home');
+    const balance = () => home.querySelector('.ledger-value').textContent;
+    const totals = () => home.querySelector('.ledger-metrics').textContent;
+    const all = balance();
+    const month = totals();
+    home.querySelector('.month-nav-btn').click();
+    const previous = balance() === all && totals() !== month && !!home.querySelector('.empty-state');
+    home.querySelector('[aria-label="Следующий месяц"]').click();
+    const cash = [...home.querySelectorAll('.ledger-accounts button')].find(b => b.textContent === 'Наличные');
+    cash.click();
+    const scoped = balance() !== all && totals() !== month && home.querySelectorAll('.tx-row').length === 1;
+    home.querySelector('.ledger-accounts button').click();
+    return previous && scoped && balance() === all && totals() === month;
+  })()`);
+  if (!scopeCheck) throw new Error('Home balance, period or account scope mismatch');
+  console.log('[E2E PASS] Home balance, period and account scope verified');
 
   // 3. Custom Analytics Period (P1-10)
   await client.eval(`document.querySelector('[data-nav="analytics"]').click()`);
