@@ -1,16 +1,9 @@
-// Home View: hero balance, monthly KPIs, accounts strip (active + archived shortcut),
-// quick actions, debounced search/filters, DocumentFragment rendering, and history pagination.
 import {
-  MONTH_NAMES_SHORT_RU,
   addDaysLocal,
-  calcPercentChange,
-  formatBasisPoints,
   formatHumanDateRU,
   getMonthRangeLabel,
   getTodayLocalYMD,
   parseAmountToTyiyn,
-  safeAdd,
-  safeSub,
   safeSum,
   shiftMonth,
 } from '../finance.js';
@@ -21,7 +14,7 @@ import {
   filterTransactions,
   groupTransactionsByDay,
 } from '../transactions.js';
-import { computeGoalStatus } from '../budget.js';
+import { createStatementInput } from './settings.js';
 import { computeAnalytics } from '../analytics.js';
 import { renderBalanceSparkline } from '../charts.js';
 import {
@@ -35,9 +28,9 @@ import {
   actions,
   app,
   fmt,
-  getGreetingPrefix,
   openMonthYearPicker,
   setActiveTab,
+  switchDemoMode,
   updateSettings,
   views,
 } from '../store.js';
@@ -57,308 +50,167 @@ function scheduleHistoryRender(container, { resetPagination = true } = {}) {
   }, 180);
 }
 
+let showHistory = false;
+let selectedId = null;
+
+function selectMonth(ym) {
+  app.selectedYM = ym;
+  app.analyticsPeriod.ym = ym;
+  app.homeFilters.periodPreset = 'selected_month';
+  renderHomeView();
+}
+
+function monthPicker() {
+  return el('div', { className: 'month-switcher' },
+    el('button', {
+      className: 'month-nav-btn', 'aria-label': 'Предыдущий месяц',
+      onClick: () => selectMonth(shiftMonth(app.selectedYM, -1)),
+    }, icon('chevronLeft', 17)),
+    el('button', {
+      className: 'month-label-btn', text: getMonthRangeLabel(app.selectedYM),
+      onClick: () => openMonthYearPicker(app.selectedYM, selectMonth),
+    }),
+    el('button', {
+      className: 'month-nav-btn', 'aria-label': 'Следующий месяц',
+      onClick: () => selectMonth(shiftMonth(app.selectedYM, 1)),
+    }, icon('chevronRight', 17)),
+  );
+}
+
+function homeHeader() {
+  return el('header', { className: 'ledger-header' },
+    el('h1', {}, el('img', { src: './icons/ledger-v2-favicon.svg', alt: '', width: 32, height: 32 }), 'Ledger'),
+    app.demoActive && el('button', {
+      className: 'demo-exit', text: 'Демо-данные', 'aria-label': 'Выключить демонстрационный режим',
+      disabled: app.modeTransitioning, onClick: () => switchDemoMode(false),
+    }),
+  );
+}
+
+function accountSelector(accounts) {
+  const strip = el('div', { className: 'ledger-accounts', role: 'group', 'aria-label': 'Выбор счёта' });
+  for (const acc of [{ id: null, name: 'Все счета', icon: 'wallet' }, ...accounts]) {
+    strip.append(el('button', {
+      'aria-pressed': String(selectedId === acc.id), title: acc.name,
+      onClick: () => {
+        selectedId = acc.id;
+        app.homeFilters.accountId = 'all';
+        showHistory = false;
+        renderHomeView();
+      },
+    }, icon(acc.icon, 15), el('span', { text: acc.name })));
+  }
+  return strip;
+}
+
+function balancePanel(accounts, selected, balance, animate) {
+  const { settings } = app.state;
+  const amount = el('strong');
+  const number = v => fmt(v, { symbol: '' });
+  amount.style.setProperty('--amount-size', (97 / number(balance).length) + 'vw');
+  if (animate && !settings.hideAmounts && app.lastRenderedTotalBalance !== null) {
+    animateMoneyValue(amount, app.lastRenderedTotalBalance, balance, number, settings.animations);
+  } else {
+    amount.textContent = number(balance);
+  }
+  app.lastRenderedTotalBalance = balance;
+
+  const input = createStatementInput();
+  const more = el('div', { className: 'ledger-more', hidden: true },
+    el('button', { text: settings.userName || 'Профиль', onClick: () => actions.openProfileQuickSheet() }),
+    selected && el('button', { text: 'Детали счёта', onClick: () => actions.openAccountDetailSheet(selected.id) }),
+    el('button', { className: 'account-pill-card', text: 'Новый счёт', onClick: () => actions.openAccountEditorSheet(null) }),
+    el('button', { text: 'Управление счетами', onClick: () => setActiveTab('settings') }),
+    el('button', { text: 'Бюджет', onClick: () => setActiveTab('planning') }),
+  );
+  const action = (name, label, onClick) => el('button', { onClick }, el('span', {}, icon(name, 22)), label);
+  const expand = action('dots', 'Ещё', () => {
+    more.hidden = !more.hidden;
+    expand.setAttribute('aria-expanded', String(!more.hidden));
+  });
+  expand.setAttribute('aria-expanded', 'false');
+  return el('section', { className: 'ledger-balance' },
+    accountSelector(accounts),
+    el('div', { className: 'ledger-total' },
+      el('div', {},
+        el('div', { className: 'ledger-caption', text: selected ? 'Остаток на счёте' : 'Сейчас на счетах' }),
+        el('div', { className: 'money ledger-value' }, amount, el('small', { text: settings.currencySymbol || 'сом' })),
+      ),
+      el('button', {
+        'aria-label': settings.hideAmounts ? 'Показать суммы' : 'Скрыть суммы',
+        onClick: () => {
+          haptic(8, settings.animations);
+          updateSettings({ hideAmounts: !settings.hideAmounts });
+        },
+      }, icon(settings.hideAmounts ? 'eyeOff' : 'eye', 22)),
+    ),
+    el('div', { className: 'ledger-actions' },
+      action('swap', 'Перевод', () => actions.openTransactionSheet({ defaultType: 'transfer' })),
+      action('download', 'Импорт', () => input.click()), expand,
+    ), input, more,
+  );
+}
+
+function monthlyTotals({ totalIncome, totalExpense, netCashFlow }) {
+  const metric = (label, value) => {
+    const text = fmt(value, {
+      symbol: '', showSign: true, decimalMode: app.state.settings.decimalMode === 'hide' ? 'hide' : 'auto',
+    });
+    // On narrow screens wrap only between groups of thousands.
+    const amount = el('strong', { className: 'money', text: text.replaceAll('\u00a0', ' ') });
+    amount.style.setProperty('--amount-size', (36 / text.length) + 'vw');
+    return el('div', {}, label, amount);
+  };
+  return el('div', { className: 'ledger-metrics' },
+    metric('Доходы', totalIncome), metric('Расходы', -totalExpense), metric('Разница', netCashFlow),
+  );
+}
+
 export function renderHomeView({ animateBalance = false } = {}) {
   const container = views.home;
+  clearTimeout(historyDebounceTimer);
   clearNode(container);
-  historyVisibleLimit = HISTORY_PAGE_SIZE;
-
+  historyVisibleLimit = showHistory ? HISTORY_PAGE_SIZE : 3;
   const state = app.state;
   const todayYMD = getTodayLocalYMD();
-  const activeAccounts = state.accounts.filter((a) => !a.archived);
-  const archivedAccounts = state.accounts.filter((a) => a.archived);
-  const accountBalances = computeAllAccountBalances(state.accounts, state.transactions);
-  const totalBalance = safeSum(activeAccounts.map((a) => accountBalances.get(a.id) ?? 0));
-  const savingsAccBalance = safeSum(
-    activeAccounts.filter((a) => a.type === 'savings').map((a) => accountBalances.get(a.id) ?? 0),
-  );
-
-  const unlinkedGoalsTotal = safeSum(
-    state.goals
-      .filter((g) => !g.linkedAccountId)
-      .map((g) => computeGoalStatus(g, state, todayYMD).savedAmount),
-  );
-  const displaySavings = safeAdd(savingsAccBalance, unlinkedGoalsTotal);
-
-  // Skip unused heatmap computation on Home view for faster renders.
-  const monthAnalytics = computeAnalytics(state, { mode: 'month', ym: app.selectedYM, includeHeatmap: false }, todayYMD);
-  const { totalIncome, totalExpense, netCashFlow, savingsRateBps } = monthAnalytics.kpis;
-  const prevNet = safeSub(netCashFlow, monthAnalytics.comparison.netCashFlowDelta);
-
-  const userName = state.settings.userName;
-  const greetingText = userName ? `${getGreetingPrefix()}, ${userName}` : getGreetingPrefix();
-  const initials = userName ? userName.slice(0, 1).toUpperCase() : '';
-
-  const topBar = el(
-    'header',
-    { className: 'top-bar' },
-    el(
-      'div',
-      { className: 'greeting-wrap' },
-      el('div', { className: 'greeting-date', text: formatHumanDateRU(todayYMD, { relative: false, includeWeekday: true }) }),
-      el('h1', { className: 'greeting-title', text: greetingText }),
-    ),
-    el(
-      'div',
-      { className: 'top-actions' },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'icon-btn',
-          'aria-label': state.settings.hideAmounts ? 'Показать суммы' : 'Скрыть суммы',
-          onClick: () => {
-            haptic(8, state.settings.animations);
-            updateSettings({ hideAmounts: !state.settings.hideAmounts });
-          },
-        },
-        icon(state.settings.hideAmounts ? 'eyeOff' : 'eye', 19),
-      ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'avatar-btn',
-          'aria-label': 'Профиль пользователя',
-          onClick: () => actions.openProfileQuickSheet(),
-        },
-        initials ? initials : icon('user', 18),
-      ),
-    ),
-  );
-
-  const monthSwitcher = el(
-    'div',
-    { className: 'month-switcher' },
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'month-nav-btn',
-        'aria-label': 'Предыдущий месяц',
-        onClick: () => {
-          app.selectedYM = shiftMonth(app.selectedYM, -1);
-          app.analyticsPeriod.ym = app.selectedYM;
-          renderHomeView();
-        },
-      },
-      icon('chevronLeft', 18),
-    ),
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'month-label-btn',
-        onClick: () =>
-          openMonthYearPicker(app.selectedYM, (pickedYM) => {
-            app.selectedYM = pickedYM;
-            app.analyticsPeriod.ym = pickedYM;
-            renderHomeView();
-          }),
-      },
-      icon('calendar', 16),
-      el('span', { text: getMonthRangeLabel(app.selectedYM) }),
-      icon('chevronDown', 15),
-    ),
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'month-nav-btn',
-        'aria-label': 'Следующий месяц',
-        onClick: () => {
-          app.selectedYM = shiftMonth(app.selectedYM, 1);
-          app.analyticsPeriod.ym = app.selectedYM;
-          renderHomeView();
-        },
-      },
-      icon('chevronRight', 18),
-    ),
-  );
-
-  const heroBalanceEl = el('div', { className: 'hero-balance money' });
-  if (animateBalance && app.lastRenderedTotalBalance !== null && !state.settings.hideAmounts) {
-    animateMoneyValue(heroBalanceEl, app.lastRenderedTotalBalance, totalBalance, (v) => fmt(v), state.settings.animations);
-  } else {
-    heroBalanceEl.textContent = fmt(totalBalance);
-  }
-  app.lastRenderedTotalBalance = totalBalance;
-
-  const prevMonthHasData = state.transactions.some(
-    (tx) => tx.date >= monthAnalytics.prevBounds.startDate && tx.date <= monthAnalytics.prevBounds.endDate,
-  );
-
-  let deltaPill;
-  if (!prevMonthHasData) {
-    deltaPill = el('span', { className: 'delta-pill', text: 'Нет данных за прошлый месяц' });
-  } else {
-    const diff = monthAnalytics.comparison.netCashFlowDelta;
-    const pct = prevNet !== 0 ? calcPercentChange(netCashFlow, prevNet) : null;
-    const cls = diff > 0 ? 'is-positive' : diff < 0 ? 'is-negative' : '';
-    const pctText = pct !== null ? ` (${formatBasisPoints(pct, { showSign: true })})` : '';
-    deltaPill = el('span', {
-      className: `delta-pill ${cls} money`,
-      text: `${fmt(diff, { showSign: true })}${pctText} к прошл. мес.`,
-    });
-  }
-
-  const sparklineBox = el('div', { className: 'sparkline-wrap' });
-  renderBalanceSparkline(sparklineBox, monthAnalytics.series.cumulativeBalanceSeries);
-
-  const heroCard = el(
-    'section',
-    { className: 'hero-card', 'aria-label': 'Общий финансовый обзор' },
-    el(
-      'div',
-      { className: 'hero-top-row' },
-      el(
-        'div',
-        { style: { minWidth: 0, flex: 1 } },
-        el('div', { className: 'hero-kicker', text: 'Общий остаток на счетах' }),
-        heroBalanceEl,
-      ),
-    ),
-    sparklineBox,
-    el(
-      'div',
-      { className: 'hero-period-row' },
-      el(
-        'div',
-        { className: 'hero-flow-block' },
-        el('span', { className: 'hero-flow-label', text: `Чистый поток (${MONTH_NAMES_SHORT_RU[Number(app.selectedYM.slice(5, 7)) - 1]})` }),
-        el('span', {
-          className: `hero-flow-value money ${netCashFlow > 0 ? 'text-income' : netCashFlow < 0 ? 'text-expense' : ''}`,
-          text: fmt(netCashFlow, { showSign: true }),
-        }),
-      ),
-      deltaPill,
-    ),
-  );
-
-  const savingsRateText = totalIncome ? formatBasisPoints(savingsRateBps) : 'Нет данных';
-  const metricsGrid = el(
-    'section',
-    { className: 'metrics-grid', 'aria-label': 'Показатели месяца' },
-    el(
-      'div',
-      { className: 'metric-card' },
-      el('div', { className: 'metric-label' }, icon('arrowDown', 14, 'text-income'), 'Доходы за месяц'),
-      el('div', { className: 'metric-value money text-income', text: fmt(totalIncome) }),
-      el('div', { className: 'metric-sub', text: monthAnalytics.kpis.incomeCount > 0 ? `Поступлений: ${monthAnalytics.kpis.incomeCount}` : 'Нет поступлений' }),
-    ),
-    el(
-      'div',
-      { className: 'metric-card' },
-      el('div', { className: 'metric-label' }, icon('arrowUp', 14, 'text-expense'), 'Расходы за месяц'),
-      el('div', { className: 'metric-value money text-expense', text: fmt(totalExpense) }),
-      el('div', { className: 'metric-sub', text: monthAnalytics.kpis.expenseCount > 0 ? `Списаний: ${monthAnalytics.kpis.expenseCount}` : 'Нет списаний' }),
-    ),
-    el(
-      'div',
-      { className: 'metric-card' },
-      el('div', { className: 'metric-label' }, icon('piggy', 14, 'text-accent'), 'Накопления'),
-      el('div', { className: 'metric-value money text-accent', text: fmt(displaySavings) }),
-      el('div', { className: 'metric-sub', text: savingsAccBalance > 0 ? 'Учтены в остатке' : 'Накоп. счета и цели' }),
-    ),
-    el(
-      'div',
-      { className: 'metric-card' },
-      el('div', { className: 'metric-label' }, icon('percent', 14), 'Норма сбережений'),
-      el('div', {
-        className: `metric-value money ${savingsRateBps !== null && savingsRateBps > 0 ? 'text-income' : savingsRateBps !== null && savingsRateBps < 0 ? 'text-expense' : 'text-muted'}`,
-        text: savingsRateText,
+  const accounts = state.accounts.filter(a => !a.archived);
+  const selected = accounts.find(a => a.id === selectedId);
+  if (!selected) selectedId = null;
+  const balances = computeAllAccountBalances(state.accounts, state.transactions);
+  const balance = selected ? balances.get(selected.id) : safeSum(accounts.map(a => balances.get(a.id) ?? 0));
+  // Keep both sides of transfers visible. Analytics already excludes transfers from income and expenses.
+  const scope = selected ? {
+    ...state, accounts: [selected],
+    transactions: state.transactions.filter(tx => tx.accountId === selectedId || tx.toAccountId === selectedId),
+  } : state;
+  const month = computeAnalytics(scope, { mode: 'month', ym: app.selectedYM, includeHeatmap: false }, todayYMD);
+  const panel = el('section', { className: 'ledger-month' },
+    el('div', { className: 'section-header' }, el('h2', {}, 'За месяц'), monthPicker()),
+    monthlyTotals(month.kpis),
+    el('div', { className: 'section-header ledger-history' },
+      el('h2', {}, 'Операции'),
+      el('button', {
+        text: showHistory ? 'Свернуть' : 'Все →', 'aria-expanded': String(showHistory),
+        onClick: () => { showHistory = !showHistory; renderHomeView(); },
       }),
-      el('div', { className: 'metric-sub', text: !totalIncome ? 'Появится после дохода' : 'Доля от доходов' }),
     ),
   );
-
-  const accountsStrip = el('div', { className: 'accounts-strip' });
-  for (const acc of activeAccounts) {
-    const accBal = accountBalances.get(acc.id) ?? 0;
-    accountsStrip.appendChild(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'account-pill-card',
-          onClick: () => actions.openAccountDetailSheet(acc.id),
-        },
-        el(
-          'div',
-          { className: 'account-pill-top' },
-          el(
-            'span',
-            {
-              className: 'icon-badge',
-              style: { backgroundColor: `${acc.color}22`, color: acc.color },
-            },
-            icon(acc.icon, 16),
-          ),
-          el('span', { className: 'account-pill-name', text: acc.name }),
-        ),
-        el('div', { className: 'account-pill-bal money', text: fmt(accBal) }),
-      ),
-    );
-  }
-  accountsStrip.appendChild(
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'account-pill-card',
-        style: { borderStyle: 'dashed', justifyContent: 'center', alignItems: 'center', minWidth: '122px' },
-        onClick: () => actions.openAccountEditorSheet(null),
-      },
-      icon('plus', 20, 'text-accent'),
-      el('span', { className: 'account-pill-name', style: { color: 'var(--color-accent)' }, text: 'Новый счёт' }),
-    ),
-  );
-
-  const quickActions = el(
-    'section',
-    { className: 'quick-actions', 'aria-label': 'Быстрые действия' },
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'quick-action-btn',
-        onClick: () => actions.openTransactionSheet({ defaultType: 'expense' }),
-      },
-      el('span', { className: 'quick-action-icon', style: { backgroundColor: 'var(--color-expense-soft)', color: 'var(--color-expense)' } }, icon('arrowUp', 18)),
-      el('span', { className: 'quick-action-label', text: 'Расход' }),
-    ),
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'quick-action-btn',
-        onClick: () => actions.openTransactionSheet({ defaultType: 'income' }),
-      },
-      el('span', { className: 'quick-action-icon', style: { backgroundColor: 'var(--color-income-soft)', color: 'var(--color-income)' } }, icon('arrowDown', 18)),
-      el('span', { className: 'quick-action-label', text: 'Доход' }),
-    ),
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'quick-action-btn',
-        onClick: () => actions.openTransactionSheet({ defaultType: 'transfer' }),
-      },
-      el('span', { className: 'quick-action-icon', style: { backgroundColor: 'var(--color-accent-soft)', color: 'var(--color-accent)' } }, icon('swap', 18)),
-      el('span', { className: 'quick-action-label', text: 'Перевод' }),
-    ),
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'quick-action-btn',
-        onClick: () => setActiveTab('planning'),
-      },
-      el('span', { className: 'quick-action-icon', style: { backgroundColor: 'var(--color-warning-soft)', color: 'var(--color-warning)' } }, icon('target', 18)),
-      el('span', { className: 'quick-action-label', text: 'Бюджет' }),
-    ),
-  );
-
   const historyListSlot = el('div', { className: 'tx-groups' });
+  if (showHistory) appendFilters(panel, historyListSlot, state, todayYMD);
+  renderTransactionHistory(historyListSlot);
+  panel.append(historyListSlot);
+  container.append(homeHeader(), balancePanel(accounts, selected, balance, animateBalance), panel);
+  const current = container.querySelector('.ledger-accounts [aria-pressed="true"]');
+  current.parentElement.scrollLeft = Math.max(0, current.offsetLeft + current.offsetWidth - current.parentElement.clientWidth);
+  if (!state.settings.hideAmounts) {
+    const chart = el('div', { className: 'sparkline-wrap' });
+    renderBalanceSparkline(chart, month.series.cumulativeBalanceSeries);
+    container.append(el('section', { className: 'card ledger-chart' },
+      el('h2', { className: 'section-title', text: 'Остаток по дням · ' + getMonthRangeLabel(app.selectedYM) }), chart));
+  }
+}
+
+function appendFilters(panel, historyListSlot, state, todayYMD) {
   const filterPanelSlot = el('div');
 
   const searchInput = el('input', {
@@ -541,7 +393,7 @@ export function renderHomeView({ animateBalance = false } = {}) {
           'div',
           { className: 'filter-grid-2' },
           el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Тип' }), typeSel),
-          el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Счёт' }), accSel),
+          !selectedId && el('div', { className: 'field-group' }, el('label', { className: 'field-label', text: 'Счёт' }), accSel),
         ),
         el(
           'div',
@@ -578,50 +430,14 @@ export function renderHomeView({ animateBalance = false } = {}) {
   }
 
   renderFiltersPanel();
-  renderTransactionHistory(historyListSlot);
-
-  container.appendChild(topBar);
-  container.appendChild(monthSwitcher);
-  container.appendChild(heroCard);
-  container.appendChild(metricsGrid);
-  container.appendChild(
-    el(
-      'div',
-      { className: 'stack-sm' },
-      el(
-        'div',
-        { className: 'section-header' },
-        el('h2', { className: 'section-title', text: 'Счета и кошельки' }),
-        el('button', {
-          type: 'button',
-          className: 'text-action-btn',
-          text: archivedAccounts.length ? `Управление · архив (${archivedAccounts.length})` : 'Управление',
-          onClick: () => setActiveTab('settings'),
-        }),
-      ),
-      accountsStrip,
-    ),
-  );
-  container.appendChild(quickActions);
-  container.appendChild(
-    el(
-      'section',
-      { className: 'stack-sm', 'aria-label': 'История операций' },
-      el('div', { className: 'section-header' }, el('h2', { className: 'section-title', text: 'История операций' })),
-      el(
-        'div',
-        { className: 'search-bar-row' },
-        el('div', { className: 'search-input-wrap' }, el('span', { className: 'search-icon' }, icon('search', 16)), searchInput),
-        filterToggleBtn,
-      ),
-      filterPanelSlot,
-      historyListSlot,
-    ),
-  );
+  panel.append(el('div', { className: 'search-bar-row' },
+    el('div', { className: 'search-input-wrap' }, el('span', { className: 'search-icon' }, icon('search', 16)), searchInput),
+    filterToggleBtn,
+  ), filterPanelSlot);
 }
 
 function resolveHomeDateFilterRange(todayYMD) {
-  const p = app.homeFilters.periodPreset;
+  const p = showHistory ? app.homeFilters.periodPreset : 'selected_month';
   if (p === 'selected_month') {
     return { startDate: `${app.selectedYM}-01`, endDate: `${app.selectedYM}-31` };
   }
@@ -646,21 +462,22 @@ export function renderTransactionHistory(container) {
   let minAmount = null;
   let maxAmount = null;
   try {
-    if (app.homeFilters.minAmountRaw.trim()) {
+    if (showHistory && app.homeFilters.minAmountRaw.trim()) {
       minAmount = parseAmountToTyiyn(app.homeFilters.minAmountRaw, { allowZero: true });
     }
   } catch { /* ignore incomplete input while typing */ }
   try {
-    if (app.homeFilters.maxAmountRaw.trim()) {
+    if (showHistory && app.homeFilters.maxAmountRaw.trim()) {
       maxAmount = parseAmountToTyiyn(app.homeFilters.maxAmountRaw, { allowZero: true });
     }
   } catch { /* ignore incomplete input while typing */ }
 
+  const filters = showHistory ? app.homeFilters : {};
   const filtered = filterTransactions(state.transactions, state.categories, state.accounts, {
-    query: app.homeFilters.query,
-    type: app.homeFilters.type,
-    categoryId: app.homeFilters.categoryId,
-    accountId: app.homeFilters.accountId,
+    query: filters.query,
+    type: filters.type,
+    categoryId: filters.categoryId,
+    accountId: selectedId || filters.accountId,
     startDate,
     endDate,
     minAmount,
@@ -717,8 +534,9 @@ export function renderTransactionHistory(container) {
       el(
         'div',
         { className: 'tx-day-header' },
-        el('span', { className: 'tx-day-title', text: group.title }),
-        el('span', { className: `tx-day-net money ${netClass}`, text: netText }),
+        el('span', { className: 'tx-day-title', text: ['Сегодня', 'Вчера'].includes(group.title)
+          ? group.title + ', ' + formatHumanDateRU(group.date, { relative: false, short: true }) : group.title }),
+        showHistory && el('span', { className: `tx-day-net money ${netClass}`, text: netText }),
       ),
     );
 
@@ -730,7 +548,7 @@ export function renderTransactionHistory(container) {
     frag.appendChild(card);
   }
 
-  if (renderedCount < filtered.length) {
+  if (showHistory && renderedCount < filtered.length) {
     const left = filtered.length - renderedCount;
     const nextBatch = Math.min(HISTORY_PAGE_SIZE, left);
     frag.appendChild(
@@ -758,23 +576,18 @@ export function renderTransactionRow(tx, catMap, accMap) {
   const badgeColor = isTransfer ? '#A69BFF' : (cat?.color || '#94949F');
   const iconName = isTransfer ? 'swap' : (cat?.icon || 'dots');
   const titleText = isTransfer
-    ? `Перевод: ${srcAcc?.name || '?'} → ${dstAcc?.name || '?'}`
+    ? 'Перевод'
     : (cat?.name || 'Прочее');
 
   const subParts = [];
-  if (tx.comment) subParts.push(tx.comment);
-  if (!isTransfer && srcAcc) subParts.push(srcAcc.name);
+  if (isTransfer) subParts.push(`${srcAcc?.name || '?'} → ${dstAcc?.name || '?'}`);
+  else if (srcAcc) subParts.push(srcAcc.name);
+  if (showHistory && tx.comment) subParts.push(tx.comment);
   const subText = subParts.join(' · ') || 'Без комментария';
 
-  let amountText = fmt(tx.amount);
-  let amountClass = 'text-accent';
-  if (tx.type === 'income') {
-    amountText = `+${fmt(tx.amount)}`;
-    amountClass = 'text-income';
-  } else if (tx.type === 'expense') {
-    amountText = `\u2212${fmt(tx.amount)}`;
-    amountClass = 'text-expense';
-  }
+  const transferSign = !selectedId ? '↔ ' : tx.accountId === selectedId ? '−' : '+';
+  const sign = isTransfer ? transferSign : tx.type === 'income' ? '+' : '−';
+  const amountText = sign + fmt(tx.amount, { symbol: '' }).replaceAll('\u00a0', ' ');
 
   return el(
     'button',
@@ -800,8 +613,8 @@ export function renderTransactionRow(tx, catMap, accMap) {
     el(
       'div',
       { className: 'tx-amount-col' },
-      el('div', { className: `tx-amount money ${amountClass}`, text: amountText }),
-      tx.time ? el('div', { className: 'tx-time tabular', text: tx.time }) : null,
+      el('div', { className: 'tx-amount money', text: amountText }),
+      showHistory && tx.time ? el('div', { className: 'tx-time tabular', text: tx.time }) : null,
     ),
   );
 }

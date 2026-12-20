@@ -43,6 +43,32 @@ import {
 
 const MAX_TEXT_IMPORT_BYTES = 15 * 1024 * 1024;
 
+export function createStatementInput() {
+  return el('input', {
+    type: 'file',
+    accept: '.csv,.txt,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    hidden: true,
+    onChange: async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        if (/\.xlsx?$/i.test(file.name)) {
+          actions.openMBankImportSheet(await actions.readMBankFile(file));
+        } else {
+          if (file.size > MAX_TEXT_IMPORT_BYTES) {
+            toastManager.show('CSV-файл слишком большой (максимум 15 МБ)');
+            return;
+          }
+          actions.openCSVImportSheet(await file.text());
+        }
+      } catch (error) {
+        toastManager.show(error?.message || 'Не удалось открыть выписку');
+      }
+    },
+  });
+}
+
 export function renderSettingsView() {
   const container = views.settings;
   clearNode(container);
@@ -314,29 +340,7 @@ export function renderSettingsView() {
     },
   });
 
-  const csvFileInput = el('input', {
-    type: 'file',
-    accept: '.csv,.txt,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    hidden: true,
-    onChange: async (e) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      try {
-        if (/\.xlsx?$/i.test(file.name)) {
-          actions.openMBankImportSheet(await actions.readMBankFile(file));
-        } else {
-          if (file.size > MAX_TEXT_IMPORT_BYTES) {
-            toastManager.show('CSV-файл слишком большой (максимум 15 МБ)');
-            return;
-          }
-          actions.openCSVImportSheet(await file.text());
-        }
-      } catch (error) {
-        toastManager.show(error?.message || 'Не удалось открыть выписку');
-      }
-    },
-  });
+  const csvFileInput = createStatementInput();
 
   const dataGroup = el(
     'div',
