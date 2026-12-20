@@ -356,7 +356,8 @@ suite('PWA & Security Integrity Checks', () => {
     assert.equal(cacheStorage.has('pf-cache-sibling-v1.0.0'), true);
     assert.equal(cacheStorage.has('pf-cache-Lotm-test-v1.0.0'), true);
     assert.equal(cacheStorage.has('pf-cache-Lotm-v1.0.0'), false);
-    assert.equal(cacheStorage.has('pf-cache-Lotm-v1.1.0'), true);
+    const expectedVersion = swCode.match(/CACHE_SCHEMA_VERSION\s*=\s*'([^']+)'/)[1];
+    assert.equal(cacheStorage.has(`pf-cache-Lotm-${expectedVersion}`), true);
 
     // Navigating to /Lotm (without trailing slash) MUST serve the cached app shell instead of bypassing SW
     const rootNoSlashNav = await runEvent('fetch', {
@@ -371,7 +372,7 @@ suite('PWA & Security Integrity Checks', () => {
     });
     assert.equal(manifestNav.headers.get('content-type'), 'application/json');
 
-    const cachedShell = cacheStorage.get('pf-cache-Lotm-v1.1.0').get('https://example.test/Lotm/index.html');
+    const cachedShell = cacheStorage.get(`pf-cache-Lotm-${expectedVersion}`).get('https://example.test/Lotm/index.html');
     assert.match(cachedShell.headers.get('content-type'), /text\/html/);
   });
 
