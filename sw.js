@@ -3,7 +3,7 @@
 // App shell (index.html + JS/CSS) is served consistently Cache-First from a single versioned cache;
 // updates are delivered by bumping CACHE_SCHEMA_VERSION (new SW install → fresh precache).
 
-const CACHE_SCHEMA_VERSION = 'v1.1.0';
+const CACHE_SCHEMA_VERSION = 'v1.1.1';
 const CACHE_VERSION_PATTERN = /^v\d+(\.\d+)*$/;
 
 function getScopePrefix() {
