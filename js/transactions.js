@@ -1,6 +1,7 @@
 // Transactions & categories domain logic: CRUD, MRU recent categories,
 // undo buffer, search/filtering, and local day grouping.
 
+import { isRefund } from './mbank-review.js';
 import {
   MAX_AMOUNT_TYIYN,
   assertSafeInteger,
@@ -109,6 +110,7 @@ function buildValidatedTransaction(state, input, activeAccounts, activeCategorie
     date,
     time,
     comment,
+    ...(input.mbank ? { mbank: { ...input.mbank } } : {}),
     goalId,
     recurringId,
     createdAt: nowTs,
@@ -239,6 +241,7 @@ export function updateTransaction(state, txId, patch = {}) {
     updatedAt: Date.now(),
   };
 
+  if (type !== existing.type || accountId !== existing.accountId) delete updated.mbank;
   const transactions = state.transactions.slice();
   transactions[idx] = updated;
 
@@ -417,7 +420,8 @@ export function filterTransactions(transactions, categories, accounts, filters =
   const maxAmount = typeof filters.maxAmount === 'number' && Number.isSafeInteger(filters.maxAmount) ? filters.maxAmount : null;
 
   return transactions.filter((tx) => {
-    if (type !== 'all' && tx.type !== type) return false;
+    const reportingType = isRefund(tx) ? 'refund' : tx.type;
+    if (type !== 'all' && reportingType !== type) return false;
     if (categoryId !== 'all' && tx.categoryId !== categoryId) return false;
     if (accountId !== 'all' && tx.accountId !== accountId && tx.toAccountId !== accountId) return false;
     if (startDate && tx.date < startDate) return false;

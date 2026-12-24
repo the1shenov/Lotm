@@ -757,6 +757,7 @@ export function renderMonthlyComparisonChart(container, series, fmtMoney, animat
       el(
         'span',
         { className: 'money' },
+        m.refunds ? el('span', { className: 'text-accent', text: `Возвраты ${fmtMoney(m.refunds)} · ` }) : null,
         el('span', { className: 'text-income', text: `+${fmtMoney(m.income)}` }),
         ' · ',
         el('span', { className: 'text-expense', text: `\u2212${fmtMoney(m.expense)}` }),
@@ -935,6 +936,7 @@ export function renderCalendarHeatmap(container, heatmapData, fmtMoney, animatio
         'span',
         { className: 'money' },
         `Расход: ${fmtMoney(d.expense)} · Доход: ${fmtMoney(d.income)} (${d.txCount} опер.)`,
+        d.refunds ? ` · Возвраты ${fmtMoney(d.refunds)}` : null,
       ),
     );
     cellBtns.forEach((b, idx) => b.classList.toggle('is-selected', idx === selectedIdx));

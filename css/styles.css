@@ -1991,3 +1991,36 @@ button:focus-visible, .field-select:focus-visible, .field-input:focus-visible {
   .metric-card { padding: 11px 9px; }
   .metric-value { font-size: 16px; }
 }
+
+.mbank-panel {
+  display: grid;
+  gap: 7px;
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.mbank-panel > strong { font-size: 16px; }
+.mbank-panel small { color: var(--text-secondary); font-size: 13px; }
+.mbank-panel summary { padding-block: 10px; cursor: pointer; color: var(--color-accent); }
+.mbank-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 8px;
+  color: var(--text-secondary);
+}
+.mbank-line strong {
+  margin-inline-start: auto;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.mbank-line strong.text-warning { color: var(--color-warning); }
+.mbank-selection { background: var(--color-accent-soft); }
+.mbank-selection .mbank-line:last-child strong { color: var(--color-accent); }
+.mbank-preview-row label { min-height: 44px; cursor: pointer; }
+.mbank-preview-row input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--color-accent); }

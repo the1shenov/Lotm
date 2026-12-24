@@ -1,3 +1,4 @@
+import { validBankMeta } from './mbank-review.js';
 // LocalStorage persistence, schema versioning & migrations, strict validation,
 // quota handling, and isolated demo sandbox.
 
@@ -223,6 +224,7 @@ export function migrateState(raw) {
         categoryId: tx?.categoryId ? String(tx.categoryId) : null,
         date: String(tx?.date || ''),
         time: typeof tx?.time === 'string' ? tx.time : '',
+        ...(tx?.mbank !== undefined ? { mbank: tx.mbank } : {}),
         comment: typeof tx?.comment === 'string' ? tx.comment : '',
         goalId: tx?.goalId ? String(tx.goalId) : null,
         recurringId: tx?.recurringId ? String(tx.recurringId) : null,
@@ -498,6 +500,9 @@ export function validateState(state) {
     }
     if (txIds.has(tx.id)) errors.push(`Дубликат ID операции: ${tx.id}`);
     txIds.add(tx.id);
+    if (tx.mbank !== undefined && !validBankMeta(tx.mbank)) {
+      errors.push('Некорректные данные банковской операции');
+    }
     if (!['expense', 'income', 'transfer'].includes(tx.type)) {
       errors.push(`Неверный тип операции ${tx.id}`);
     }

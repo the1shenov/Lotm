@@ -281,6 +281,54 @@ try {
   });
   console.log('[E2E PASS] Service Worker offline shell survived manifest.json navigation');
 
+  // Exercise the actual BIFF8 worker and the preview on a narrow screen.
+  await client.send('Emulation.setDeviceMetricsOverride', {
+    width: 320, height: 700, deviceScaleFactor: 1, mobile: true,
+  });
+  const XLSX = (await import('../vendor/xlsx.full.min.js')).default;
+  const workbook = XLSX.utils.book_new();
+  const ride = ['08.02.2025 10:30', 'Транспорт', 10, null, 'Проезд'];
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ['Валюта: KGS'], ['Текущий остаток средств: 80,00'],
+    ['Дата', 'Получатель', 'Дебет', 'Кредит', 'Операция'],
+    ride, ride, ['09.02.2025 10:30', 'Магазин', null, 5, 'Возврат'],
+    ['Средства на начало периода:', 100], ['Средства на конец периода:', 85],
+  ]), 'Test');
+  const encoded = XLSX.write(workbook, { type: 'base64', bookType: 'biff8' });
+  await client.eval(`(async () => {
+    const api = await import('./js/sheets/import-export-sheets.js');
+    const bytes = Uint8Array.from(atob('${encoded}'), ch => ch.charCodeAt(0));
+    api.openMBankImportSheet(await api.readMBankFile(new File([bytes], 'demo.xls')));
+    const account = document.querySelector('#sheet-root select');
+    account.selectedIndex = 1;
+    account.dispatchEvent(new Event('change'));
+  })()`);
+  await waitFor(() => client.eval(`document.querySelector('.mbank-selection')?.textContent.includes('Выбрано 3')`), 'MBank selection');
+  await sleep(350);
+  const reviewOK = await client.eval(`(() => {
+    const root = document.querySelector('#sheet-root');
+    const filter = (value) => {
+      const select = root.querySelector('[aria-label="Фильтр операций"]');
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      return root.querySelectorAll('.mbank-preview-row').length;
+    };
+    const body = root.querySelector('.sheet-body');
+    if (body.scrollWidth > body.clientWidth + 1 || !body.textContent.includes('85,00')) return false;
+    if (filter('possible') !== 2) return false;
+    const forecast = () => root.querySelector('.mbank-selection .mbank-line:last-child strong').textContent;
+    const before = forecast();
+    root.querySelector('input[type=checkbox]').click();
+    if (before === forecast() || !root.querySelector('.sheet-footer').textContent.includes('2')) return false;
+    return filter('excluded') === 1 && filter('refunds') === 1 && filter('all') === 3 &&
+      !root.querySelector('input[type=checkbox]').checked && body.scrollWidth <= body.clientWidth + 1;
+  })()`);
+  if (!reviewOK) throw new Error('Mobile MBank preview, filters or forecast failed');
+  console.log('[E2E PASS] MBank XLS worker, 320px layout, filters, selection and forecast');
+  await client.send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
+  });
+
   // 5. Browser test runner tests/index.html (P2-14)
   await client.send('Page.navigate', { url: `${baseUrl}tests/index.html` });
   const browserSummary = await waitFor(() => client.eval(`(() => {

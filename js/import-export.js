@@ -12,6 +12,8 @@ import {
   validatePreMigrationStructure,
   validateState,
 } from './storage.js';
+import { annotateMBankDuplicates, classifyOperation, isRefund, isSelected } from './mbank-review.js';
+import { computeAccountMetrics } from './accounts.js';
 import { createTransactionsBatch, sortTransactionsNewestFirst } from './transactions.js';
 
 export function sanitizeCSVFormulaCell(value) {
@@ -396,10 +398,20 @@ function normalizeThousandsGrouping(text) {
 function readBankAmount(raw, currency, allowZero) {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) throw new Error('Некорректный формат суммы');
-    const scaled = raw * 100;
-    const rounded = Math.round(scaled);
-    // Excel may store a whole number of tyiyn with a tiny binary rounding error.
-    const normalized = Math.abs(scaled - rounded) < 1e-7 ? rounded / 100 : raw;
+    // Handle Excel's binary noise only at the numeric-cell boundary.
+    // Compare decimal digits as integers, including carries such as 9.999999999999998.
+    let normalized = String(raw);
+    const parts = /^(-?)(\d+)\.(\d{2})(\d+)$/.exec(normalized);
+    if (parts) {
+      const [, sign, units, cents, rest] = parts;
+      const scale = 10n ** BigInt(rest.length);
+      const tail = BigInt(rest);
+      const roundUp = (scale - tail) * 10000000n < scale;
+      if (roundUp || tail * 10000000n < scale) {
+        const minor = BigInt(units + cents) + (roundUp ? 1n : 0n);
+        normalized = `${sign}${minor / 100n}.${String(minor % 100n).padStart(2, '0')}`;
+      }
+    }
     return {
       amount: parseAmountToTyiyn(String(normalized), { allowZero, allowNegative: true }),
       explicitPlus: false,
@@ -642,7 +654,7 @@ export function previewMBankImport(statement, targetAccountId, state) {
   const currencyCode = state.settings.currencyCode;
   const labels = new Set(statement.currencies || []);
   if (currency) labels.add(currency);
-  for (const value of [headers[columns.debitCol], headers[columns.creditCol], balances.opening, balances.closing]) {
+  for (const value of [headers[columns.debitCol], headers[columns.creditCol], ...Object.values(balances)]) {
     for (const label of currencyLabels(value)) labels.add(label);
   }
   for (const label of labels) checkCurrency(label, currencyCode);
@@ -666,105 +678,84 @@ export function previewMBankImport(statement, targetAccountId, state) {
     targetAccountId, dateCol: 0, debitCol: 1, creditCol: 2, commentCol: 3, currencyCol: 4,
     headers: ['', headers[columns.debitCol], headers[columns.creditCol]],
   }, state);
-  const items = preview.items.map((item, i) => ({
-    ...item,
-    rowIndex: operations[i].rowIndex,
-    statementDate: operations[i].cells[columns.dateCol],
-    statementComment: rows[i][3],
-    isDuplicate: false, // replace CSV's set semantics with occurrence-aware matching
-    duplicateMatch: null,
-  }));
+  const items = preview.items.map((item, i) => {
+    const { cells, rowIndex } = operations[i];
+    const rawId = cells[columns.idCol];
+    // Numeric IDs with lost Excel precision must never confirm a match.
+    const ref = typeof rawId === 'number' && (!Number.isSafeInteger(rawId) || Math.abs(rawId) >= 1e15)
+      ? '' : String(rawId ?? '').trim();
+    const id = ref.length <= 128 && !/^[-–—0]$/u.test(ref) ? ref : '';
+    const kind = classifyOperation(cells[columns.operationCol]);
+    if (item.valid) item.txDraft.mbank = { id, kind, currency: currencyCode };
+    return {
+      ...item, rowIndex, statementDate: cells[columns.dateCol], statementComment: rows[i][3],
+      isDuplicate: false, duplicateSource: null, duplicateMatch: null, fileMatch: null,
+    };
+  });
   annotateMBankDuplicates(items, state, targetAccountId);
 
-  const totals = items.reduce((acc, item) => {
-    if (!item.valid) return acc;
-    const { type, amount } = item.txDraft;
-    acc[type] += BigInt(amount);
-    return acc;
-  }, { income: 0n, expense: 0n });
-  const reconciliation = reconcileMBank(balances, totals, preview.errorCount, state.settings.currencyCode);
-  return { ...preview, currencyCode, requiresCurrencyConfirmation, items, duplicateCount: items.filter((item) => item.isDuplicate).length, reconciliation };
-}
-
-function matchSide(tx, accountId) {
-  if (tx.type === 'transfer') {
-    if (tx.accountId === accountId) return { ...tx, type: 'expense' };
-    if (tx.toAccountId === accountId) return { ...tx, type: 'income' };
-    return null;
-  }
-  return tx.accountId === accountId ? tx : null;
-}
-
-function annotateMBankDuplicates(items, state, accountId) {
-  const weakKey = (tx) => JSON.stringify([tx.date, tx.type, tx.amount]);
-  const exactKey = (tx) => JSON.stringify([
-    weakKey(tx), tx.time || '', (tx.comment || '').trim().replace(/\s+/g, ' ').toLowerCase(),
-  ]);
-  const exact = new Map();
-  const possible = new Map();
-  const add = (index, key, entry) => {
-    if (!index.has(key)) index.set(key, []);
-    index.get(key).push(entry);
-  };
-  for (const tx of state.transactions) {
-    const side = matchSide(tx, accountId);
-    if (!side) continue;
-    const entry = { side, used: false };
-    add(possible, weakKey(side), entry);
-    if (tx.type !== 'transfer') add(exact, exactKey(side), entry);
-  }
-
-  // One existing operation can match one row. Match exact rows first so a
-  // manually entered lookalike cannot consume a confirmed earlier import.
-  const candidates = items.filter((item) => item.valid);
-  const cursors = new Map();
-  for (const item of candidates) {
-    const key = exactKey(item.txDraft);
-    const position = cursors.get(key) || 0;
-    const match = exact.get(key)?.[position];
-    if (!match) continue;
-    cursors.set(key, position + 1);
-    match.used = true;
-    item.isDuplicate = true;
-    item.duplicateMatch = { kind: 'exact', time: match.side.time, comment: match.side.comment };
-  }
-  // Allocate stronger matches first across all rows. Different known
-  // minutes can still be a manual entry error, but are only ever suggestions.
-  const passes = [
-    (bank, ledger) => bank.time && bank.time === ledger.time,
-    (bank, ledger) => !bank.time || !ledger.time,
-    () => true,
-  ];
-  for (const matchesTime of passes) {
-    for (const item of candidates) {
-      if (item.isDuplicate) continue;
-      const match = possible.get(weakKey(item.txDraft))?.find((m) => !m.used && matchesTime(item.txDraft, m.side));
-      if (!match) continue;
-      match.used = true;
-      item.isDuplicate = true;
-      item.duplicateMatch = { kind: 'possible', time: match.side.time, comment: match.side.comment };
+  const totals = { income: 0n, expense: 0n, refunds: 0n, refundCount: 0 };
+  for (const item of items) {
+    if (!item.valid) continue;
+    const tx = item.txDraft;
+    totals[tx.type] += BigInt(tx.amount);
+    if (isRefund(tx)) {
+      totals.refunds += BigInt(tx.amount);
+      totals.refundCount += 1;
     }
   }
+  const account = state.accounts.find((a) => a.id === targetAccountId);
+  const accountBalance = BigInt(computeAccountMetrics(account, state.transactions).currentBalance);
+  const period = {
+    start: parseFlexibleCSVDate(statement.period?.start)?.date ?? null,
+    end: parseFlexibleCSVDate(statement.period?.end)?.date ?? null,
+  };
+  const reconciliation = reconcileMBank(balances, totals, preview.errorCount, currencyCode);
+  return {
+    ...preview, currencyCode, requiresCurrencyConfirmation, items, period, accountBalance,
+    duplicateCount: items.filter((item) => item.isDuplicate).length,
+    possibleGroups: items.filter((item) => item.fileMatch?.kind === 'possible' && item.fileMatch.first === item.rowIndex).length,
+    possibleExisting: items.filter((item) => item.duplicateMatch?.kind === 'possible').length,
+    reconciliation,
+  };
 }
 
 function reconcileMBank(balances, totals, errorCount, currency) {
-  let invalid = false;
-  const read = (value) => {
-    if (value == null) return null;
+  const invalidFields = [];
+  const read = (key) => {
+    const value = balances[key];
+    if (value == null || value === '') return null;
     try {
-      return BigInt(readBankAmount(value, currency, true).amount);
+      const amount = BigInt(readBankAmount(value, currency, true).amount);
+      if (key === 'credits' && amount < 0n) throw new Error('Отрицательное зачисление');
+      return key === 'debits' && amount < 0n ? -amount : amount;
     } catch {
-      invalid = true;
+      invalidFields.push(key);
       return null;
     }
   };
-  const opening = read(balances.opening);
-  const closing = read(balances.closing);
+  const opening = read('opening');
+  const closing = read('closing');
+  const current = read('current');
+  const credits = read('credits');
+  const debits = read('debits');
+  const diff = (a, b) => a === null || b === null ? null : a - b;
   const calculated = opening === null ? null : opening + totals.income - totals.expense;
-  const difference = closing === null || calculated === null ? null : calculated - closing;
+  const declared = opening === null || credits === null || debits === null ? null : opening + credits - debits;
+  const checks = {
+    credits: diff(totals.income, credits),
+    debits: diff(totals.expense, debits),
+    declaredClosing: diff(declared, closing),
+    calculatedClosing: diff(calculated, closing),
+    closingCurrent: diff(closing, current),
+    calculatedCurrent: diff(calculated, current),
+  };
+  const mismatch = Object.values(checks).some((n) => n !== null && n !== 0n);
   return {
-    opening, closing, calculated, difference,
-    status: invalid ? 'invalid' : errorCount ? 'incomplete' : difference === null ? 'missing' : difference === 0n ? 'matched' : 'mismatch',
+    opening, closing, current, credits, debits, calculated, declared, totals, checks, invalidFields,
+    difference: checks.calculatedClosing,
+    status: invalidFields.length ? 'invalid' : errorCount ? 'incomplete' : mismatch ? 'mismatch'
+      : checks.calculatedClosing === null ? 'missing' : 'matched',
   };
 }
 
@@ -773,17 +764,15 @@ export function applyMBankImport(state, preview, decisions = new Map(), { confir
       (preview.requiresCurrencyConfirmation && confirmedCurrency !== preview.currencyCode)) {
     throw new Error('Проверьте валюту выписки перед импортом');
   }
+  if (preview.items.some((item) => !item.valid)) {
+    throw new Error('Исправьте ошибки строк в выписке перед импортом');
+  }
   const selected = [];
   let skippedDuplicates = 0;
-  let skippedErrors = 0;
   let skippedExcluded = 0;
   for (const item of preview.items) {
-    if (!item.valid) {
-      skippedErrors += 1;
-      continue;
-    }
     const decision = decisions.get(item.rowIndex);
-    if (!(decision?.include ?? !item.isDuplicate)) {
+    if (!isSelected(item, decisions)) {
       if (item.isDuplicate) skippedDuplicates += 1;
       else skippedExcluded += 1;
       continue;
@@ -796,5 +785,7 @@ export function applyMBankImport(state, preview, decisions = new Map(), { confir
   // An explicit selection can include a same-minute same-amount payment,
   // so don't apply CSV's set-based duplicate suppression a second time.
   const result = applyBankCSVImport(state, selected, { skipDuplicates: false });
-  return { ...result, skippedDuplicates, skippedErrors, skippedExcluded };
+  const check = validateState(result.state);
+  if (!check.valid) throw new Error(check.errors[0]);
+  return { ...result, skippedDuplicates, skippedExcluded };
 }

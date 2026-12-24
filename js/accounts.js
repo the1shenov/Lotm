@@ -1,3 +1,4 @@
+import { isRefund } from './mbank-review.js';
 // Accounts & wallets domain logic: presets, metrics, net worth, archive & migration delete.
 
 import { MAX_AMOUNT_TYIYN, assertSafeInteger, parseAmountToTyiyn, safeAdd, safeSub, safeSum } from './finance.js';
@@ -107,6 +108,7 @@ export function updateAccount(state, accountId, patch = {}) {
 export function computeAccountMetrics(account, transactions) {
   assertSafeInteger(account.initialBalance, 'Начальный баланс счёта');
   let totalIncome = 0;
+  let totalRefunds = 0;
   let totalExpense = 0;
   let transfersIn = 0;
   let transfersOut = 0;
@@ -118,7 +120,8 @@ export function computeAccountMetrics(account, transactions) {
     }
     accountTransactions.push(tx);
     if (tx.type === 'income' && tx.accountId === account.id) {
-      totalIncome = safeAdd(totalIncome, tx.amount);
+      if (isRefund(tx)) totalRefunds = safeAdd(totalRefunds, tx.amount);
+      else totalIncome = safeAdd(totalIncome, tx.amount);
     } else if (tx.type === 'expense' && tx.accountId === account.id) {
       totalExpense = safeAdd(totalExpense, tx.amount);
     } else if (tx.type === 'transfer') {
@@ -133,6 +136,7 @@ export function computeAccountMetrics(account, transactions) {
 
   let currentBalance = account.initialBalance;
   currentBalance = safeAdd(currentBalance, totalIncome);
+  currentBalance = safeAdd(currentBalance, totalRefunds);
   currentBalance = safeSub(currentBalance, totalExpense);
   currentBalance = safeAdd(currentBalance, transfersIn);
   currentBalance = safeSub(currentBalance, transfersOut);
@@ -141,6 +145,7 @@ export function computeAccountMetrics(account, transactions) {
     accountId: account.id,
     initialBalance: account.initialBalance,
     totalIncome,
+    totalRefunds,
     totalExpense,
     transfersIn,
     transfersOut,
