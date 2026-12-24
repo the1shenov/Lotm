@@ -17,6 +17,7 @@ function headerColumns(row) {
     debitCol: find(/^(?:дебет|списание|debit)/u),
     creditCol: find(/^(?:кредит|зачисление|credit)/u),
     operationCol: find(/^(?:операция|описание операции|назначение|operation|description)/u),
+    idCol: find(/^(?:(?:id|идентификатор|номер|№)\s*(?:транзакции|операции)|transaction[ _-]?id|id|rrn)$/u),
     currencyCol: find(/^(?:валюта|currency)$/u),
   };
 }
@@ -25,6 +26,9 @@ const isHeader = (mapping) => ['dateCol', 'partyCol', 'debitCol', 'creditCol', '
   .every((key) => mapping[key] >= 0);
 
 const balanceLabels = [
+  ['current', /^(?:текущий остаток(?: средств)?|доступный остаток|current balance|available balance)\s*:?\s*/iu],
+  ['credits', /^(?:(?:зачисления|поступления) за период|итого зачислений|total credits)\s*:?\s*/iu],
+  ['debits', /^(?:списания за период|итого списаний|total debits)\s*:?\s*/iu],
   ['opening', /^(?:средства на начало периода|начальный остаток|входящий остаток|остаток на начало(?: периода)?|opening balance)\s*:?\s*/iu],
   ['closing', /^(?:средства на конец периода|конечный остаток|исходящий остаток|остаток на конец(?: периода)?|closing balance)\s*:?\s*/iu],
 ];
@@ -58,6 +62,7 @@ function sameColumns(a, b) {
     && a.debitCol === b.debitCol
     && a.creditCol === b.creditCol
     && a.operationCol === b.operationCol
+    && a.idCol === b.idCol
     && a.currencyCol === b.currencyCol
   );
 }
@@ -161,7 +166,15 @@ export function parseMBankWorkbook(bytes, XLSX) {
     for (const row of rows.slice(0, header)) {
       currencies.push(...extractRowCurrencies(row));
     }
-    const balances = { opening: null, closing: null };
+    const balances = { opening: null, closing: null, current: null, credits: null, debits: null };
+    const footerTotals = {};
+    const period = { start: null, end: null };
+    for (const row of rows.slice(0, header)) {
+      const title = row.map(text).join(' ');
+      if (!/(?:период|выписка|period|statement)/iu.test(title)) continue;
+      const dates = title.match(/\b(?:\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}[./-]\d{1,2}[./-]\d{1,2})\b/gu);
+      if (dates?.length === 2) [period.start, period.end] = dates;
+    }
     const operations = [];
     const date1904 = Boolean(book.Workbook?.WBProps?.date1904);
     let footer = false;
@@ -180,7 +193,9 @@ export function parseMBankWorkbook(bytes, XLSX) {
           }
           continue;
         }
-        const rowCurrencies = extractRowCurrencies(row);
+        // A transaction description beginning with «Валюта» is still a posting.
+        const rowCurrencies = blank(row[columns.dateCol]) || /^(?:валюта|currency)/iu.test(head)
+          ? extractRowCurrencies(row) : [];
         if (rowCurrencies.length > 0) {
           if (footer) {
             throw new Error('В файле несколько таблиц или валютных блоков MBank. Импортируйте по одной таблице за раз.');
@@ -203,7 +218,12 @@ export function parseMBankWorkbook(bytes, XLSX) {
         continue;
       }
       if (i <= header) continue;
-      if (/^(?:зачисления|списания) за период|^итого(?:\s|:|$)/iu.test(head)) {
+      if (/^итого(?:\s|:|$)/iu.test(head)) {
+        // Some versions print both turnover totals on the same line.
+        for (const [key, col] of [['debits', columns.debitCol], ['credits', columns.creditCol]]) {
+          const amount = amountCell(row[col]);
+          if (col !== first && amount !== '') footerTotals[key] = amount;
+        }
         footer = true;
         continue;
       }
@@ -225,7 +245,10 @@ export function parseMBankWorkbook(bytes, XLSX) {
       operations.push({ rowIndex: i + 1, cells });
     }
 
-    statements.push({ headers, columns, currency: currencies[0] || '', currencies, balances, operations });
+    for (const key of ['credits', 'debits']) {
+      balances[key] ??= footerTotals[key] ?? null;
+    }
+    statements.push({ headers, columns, currency: currencies[0] || '', currencies, period, balances, operations });
   }
 
   if (statements.length !== 1) {

@@ -1,4 +1,6 @@
-# Private exports downloaded from Ledger
+# Keep bank statements and private exports out of Git
+*.xls
+*.xlsx
 personal-finance-backup-*.json
 personal-finance-????-??-??.csv
 

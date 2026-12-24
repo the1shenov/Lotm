@@ -1,3 +1,4 @@
+import { isRefund } from './mbank-review.js';
 // Analytics engine: 9 KPIs, comparable period deltas, 6 interactive chart series,
 // and deterministic local insights in Russian.
 
@@ -27,6 +28,8 @@ import {
 
 function computeSummaryForBounds(transactions, categoriesMap, bounds) {
   let totalIncome = 0;
+  let totalRefunds = 0;
+  let refundCount = 0;
   let totalExpense = 0;
   let incomeCount = 0;
   let expenseCount = 0;
@@ -37,7 +40,10 @@ function computeSummaryForBounds(transactions, categoriesMap, bounds) {
 
   for (const tx of transactions) {
     if (tx.date < bounds.startDate || tx.date > bounds.endDate) continue;
-    if (tx.type === 'income') {
+    if (isRefund(tx)) {
+      totalRefunds = safeAdd(totalRefunds, tx.amount);
+      refundCount += 1;
+    } else if (tx.type === 'income') {
       totalIncome = safeAdd(totalIncome, tx.amount);
       incomeCount += 1;
     } else if (tx.type === 'expense') {
@@ -61,11 +67,11 @@ function computeSummaryForBounds(transactions, categoriesMap, bounds) {
     }
   }
 
-  const netCashFlow = safeSub(totalIncome, totalExpense);
+  const netCashFlow = safeSub(safeAdd(totalIncome, totalRefunds), totalExpense);
   const avgDailyExpense = divideTyiynRounded(totalExpense, bounds.daysCount);
   const avgTransactionAmount = expenseCount > 0 ? divideTyiynRounded(totalExpense, expenseCount) : 0;
-  const transactionCount = incomeCount + expenseCount + transferCount;
-  const savingsRateBps = totalIncome > 0 ? calcBasisPoints(netCashFlow, totalIncome) : null;
+  const transactionCount = incomeCount + refundCount + expenseCount + transferCount;
+  const savingsRateBps = totalIncome > 0 ? calcBasisPoints(safeSub(totalIncome, totalExpense), totalIncome) : null;
 
   let topCategory = null;
   for (const [catId, amount] of catTotals.entries()) {
@@ -83,7 +89,7 @@ function computeSummaryForBounds(transactions, categoriesMap, bounds) {
   }
 
   return {
-    totalIncome,
+    totalIncome, totalRefunds, refundCount,
     totalExpense,
     netCashFlow,
     avgDailyExpense,
@@ -218,6 +224,7 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
       label: `${MONTH_NAMES_RU[mIdx]} ${ym.slice(0, 4)}`,
       shortLabel: MONTH_NAMES_SHORT_RU[mIdx],
       income: 0,
+      refunds: 0,
       expense: 0,
       net: 0,
     };
@@ -230,7 +237,8 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
     const bucket = monthBuckets.get(ym);
     if (!bucket) continue;
     if (tx.type === 'income') {
-      bucket.income = safeAdd(bucket.income, tx.amount);
+      if (isRefund(tx)) bucket.refunds = safeAdd(bucket.refunds, tx.amount);
+      else bucket.income = safeAdd(bucket.income, tx.amount);
       bucket.net = safeAdd(bucket.net, tx.amount);
     } else if (tx.type === 'expense') {
       bucket.expense = safeAdd(bucket.expense, tx.amount);
@@ -253,11 +261,12 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
       if (tx.date < firstDayDate || tx.date > lastDayDate) continue;
       let agg = byDate.get(tx.date);
       if (!agg) {
-        agg = { expense: 0, income: 0, txCount: 0 };
+        agg = { expense: 0, income: 0, refunds: 0, txCount: 0 };
         byDate.set(tx.date, agg);
       }
       agg.txCount += 1;
       if (tx.type === 'expense') agg.expense = safeAdd(agg.expense, tx.amount);
+      else if (isRefund(tx)) agg.refunds = safeAdd(agg.refunds, tx.amount);
       else if (tx.type === 'income') agg.income = safeAdd(agg.income, tx.amount);
     }
 
@@ -270,7 +279,7 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
       const inc = agg ? agg.income : 0;
       const txCount = agg ? agg.txCount : 0;
       if (exp > maxHeatExpense) maxHeatExpense = exp;
-      heatDaysRaw.push({ date: dateStr, dayNum: day, expense: exp, income: inc, txCount });
+      heatDaysRaw.push({ date: dateStr, dayNum: day, expense: exp, income: inc, refunds: agg?.refunds || 0, txCount });
     }
 
     const heatDays = heatDaysRaw.map((d) => {
@@ -299,6 +308,8 @@ export function computeAnalytics(state, periodSpec = {}, todayYMD = getTodayLoca
     prevBounds,
     kpis: {
       totalIncome: current.totalIncome,
+      totalRefunds: current.totalRefunds,
+      refundCount: current.refundCount,
       totalExpense: current.totalExpense,
       netCashFlow: current.netCashFlow,
       avgDailyExpense: current.avgDailyExpense,
@@ -333,7 +344,7 @@ export function generateFinancialInsights(analyticsResult, state, todayYMD = get
 
   const insights = [];
 
-  if (kpis.totalIncome === 0 && kpis.totalExpense === 0) {
+  if (!kpis.totalRefunds && kpis.totalIncome === 0 && kpis.totalExpense === 0) {
     return [
       {
         id: 'ins_empty',
@@ -436,7 +447,7 @@ export function generateFinancialInsights(analyticsResult, state, todayYMD = get
         id: 'ins_savings_neg',
         tone: 'warning',
         title: 'Расходы превысили доходы',
-        text: `За выбранный период отток превысил поступления на ${formatMoney(Math.abs(kpis.netCashFlow), fmtOpts)}.`,
+        text: `Расходы без учёта возвратов превысили доходы на ${formatMoney(Math.abs(safeSub(kpis.totalIncome, kpis.totalExpense)), fmtOpts)}.`,
       });
     }
   }

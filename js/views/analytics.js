@@ -152,6 +152,7 @@ export function renderAnalyticsView() {
       `${fmt(comparison.netCashFlowDelta, { showSign: true })} к прошл.`,
       kpis.netCashFlow > 0 ? 'text-income' : kpis.netCashFlow < 0 ? 'text-expense' : '',
     ),
+    kpis.refundCount ? kpiCard('Возвраты', fmt(kpis.totalRefunds), `Операций · ${kpis.refundCount}`, 'text-accent') : null,
     kpiCard('Расход в день', fmt(kpis.avgDailyExpense), avgDailyDelta.text, '', avgDailyDelta.cls),
     kpiCard('Средний чек', fmt(kpis.avgTransactionAmount), avgTxDelta.text, '', avgTxDelta.cls),
     kpiCard(

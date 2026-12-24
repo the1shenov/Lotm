@@ -74,6 +74,10 @@ export function openAccountDetailSheet(accountId) {
             el('div', { className: 'metric-label', text: 'Расходы' }),
             el('div', { className: 'metric-value money text-expense', text: fmt(metrics.totalExpense) }),
           ),
+          metrics.totalRefunds ? el('div', { className: 'metric-card' },
+            el('div', { className: 'metric-label', text: 'Возвраты' }),
+            el('div', { className: 'metric-value money text-accent', text: fmt(metrics.totalRefunds) }),
+          ) : null,
           el(
             'div',
             { className: 'metric-card' },

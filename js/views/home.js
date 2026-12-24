@@ -1,3 +1,4 @@
+import { bankKinds } from '../mbank-review.js';
 import {
   addDaysLocal,
   formatHumanDateRU,
@@ -187,6 +188,8 @@ export function renderHomeView({ animateBalance = false } = {}) {
   const panel = el('section', { className: 'ledger-month' },
     el('div', { className: 'section-header' }, el('h2', {}, 'За месяц'), monthPicker()),
     monthlyTotals(month.kpis),
+    month.kpis.refundCount ? el('small', { className: 'text-muted',
+      text: `В разнице учтены возвраты · ${fmt(month.kpis.totalRefunds)}` }) : null,
     el('div', { className: 'section-header ledger-history' },
       el('h2', {}, 'Операции'),
       el('button', {
@@ -268,6 +271,7 @@ function appendFilters(panel, historyListSlot, state, todayYMD) {
       },
       el('option', { value: 'all', text: 'Все типы', selected: app.homeFilters.type === 'all' }),
       el('option', { value: 'expense', text: 'Расходы', selected: app.homeFilters.type === 'expense' }),
+      el('option', { value: 'refund', text: 'Возвраты', selected: app.homeFilters.type === 'refund' }),
       el('option', { value: 'income', text: 'Доходы', selected: app.homeFilters.type === 'income' }),
       el('option', { value: 'transfer', text: 'Переводы', selected: app.homeFilters.type === 'transfer' }),
     );
@@ -580,6 +584,7 @@ export function renderTransactionRow(tx, catMap, accMap) {
     : (cat?.name || 'Прочее');
 
   const subParts = [];
+  if (tx.mbank && tx.mbank.kind !== 'payment') subParts.push(bankKinds[tx.mbank.kind]);
   if (isTransfer) subParts.push(`${srcAcc?.name || '?'} → ${dstAcc?.name || '?'}`);
   else if (srcAcc) subParts.push(srcAcc.name);
   if (showHistory && tx.comment) subParts.push(tx.comment);
