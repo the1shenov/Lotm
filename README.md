@@ -16,28 +16,28 @@ Ledger ведёт личные счета, операции и бюджеты в
 ## Архитектура проекта
 
 ```text
-├── index.html             # Семантический mobile-first интерфейс и нижняя навигация
-├── css/styles.css         # Дизайн-система (тёмная/светлая тема, 320px–480px+, reduced-motion)
+├── index.html             # Вход в приложение
+├── manifest.json          # Установка PWA и область действия
+├── sw.js                  # Версия кэша и список офлайн-ресурсов
 ├── js/
-│   ├── app.js             # Инициализация, маршрутизация вкладок, шторки и события
-│   ├── finance.js         # Тыйынная арифметика (BigInt), парсер, форматтер и календарь
-│   ├── storage.js         # localStorage, версионирование схемы (v1 -> v2), валидация, демо-режим
-│   ├── accounts.js        # Счета, метрики, безопасное удаление и перенос операций
-│   ├── transactions.js    # Операции, категории, Undo-буфер, фильтрация, группировка по дням
-│   ├── analytics.js       # 9 KPI, серии графиков и локальные аналитические выводы
-│   ├── charts.js          # 6 интерактивных SVG-графиков и спарклайн главного экрана
-│   ├── budget.js          # Бюджеты, прогноз темпа трат, цели накоплений, регулярные платежи
-│   ├── import-export.js   # CSV экспорт/импорт и валидация JSON резервных копий
-│   ├── mbank-workbook.js  # Разбор строк, периода и итоговых полей XLS/XLSX
-│   ├── mbank-review.js    # Совпадения, возвраты и прогноз по выбранным строкам
-│   ├── mbank-worker.js    # Загрузка SheetJS и чтение Excel в Web Worker
-│   └── ui.js              # Безопасный DOM-конструктор (без innerHTML), SVG-иконки, BottomSheet, Toast
-├── icons/                 # SVG-фавиконка и PNG-иконки 192×192, 512×512, maskable, Apple Touch
-├── vendor/                # SheetJS CE и её лицензия Apache 2.0
-├── .github/workflows/     # GitHub Actions для прогона тестов
-├── manifest.json          # Параметры установки PWA (standalone, #0B0B0D)
-├── sw.js                  # Офлайн-кэширование ресурсов относительно scope
-└── tests/                 # Один набор тестов для Node.js и браузера
+│   ├── app.js             # Запуск, навигация и регистрация Service Worker
+│   ├── domain/            # Деньги, даты, счета, операции, бюджеты, аналитика и сверка MBank
+│   ├── io/                # CSV, резервные копии JSON, парсер Excel и воркер MBank
+│   ├── platform/          # Выбор платформы, хранение, миграции и Android-мост
+│   ├── ui/                # Общие компоненты, графики и состояние интерфейса
+│   ├── views/             # Экраны приложения и первое знакомство
+│   └── sheets/            # Выдвижные формы для счетов, операций, планов и импорта
+├── css/styles.css         # Стили и темы
+├── icons/                 # Иконки PWA и исходники для Android
+├── vendor/                # SheetJS CE, лицензия и настройки CommonJS для тестов
+├── capacitor.config.json  # Конфигурация Android-обёртки
+├── android/               # Нативный проект Gradle и тесты JUnit
+├── package.json           # Команды npm и зависимости Capacitor
+├── package-lock.json      # Зафиксированные версии зависимостей
+├── scripts/               # Подготовка веб-ресурсов, генерация иконок и подпись APK
+├── tests/                 # Тесты Node.js, браузерная страница и сценарии Chromium
+├── .github/workflows/     # Проверки и выпуск Android
+└── docs/ANDROID.md        # Сборка, подпись и обновления APK
 ```
 
 ## Локальный запуск
@@ -52,13 +52,15 @@ python3 -m http.server 3000 --bind 127.0.0.1
 
 ## Запуск тестов
 
-В Node.js 24 из корня репозитория выполните ту же команду, что и GitHub Actions.
+Из корня репозитория запустите тесты в Node.js 24. Команда `npm test` вызывает `node tests/run.js`. В CI этот набор запускается в часовых поясах `Asia/Bishkek` и `UTC`.
 
 ```bash
-node tests/run.js
+npm test
 ```
 
-Для браузерного прогона запустите сервер на отдельном порту и откройте тестовую страницу первой. Установленный Service Worker приложения может вернуть основной экран при переходе на вложенную страницу.
+Команда `npm run test:e2e` запускает сценарии в Chrome или Chromium, включая работу без сети и импорт XLS через воркер. Если браузер установлен в нестандартном месте, укажите путь к исполняемому файлу в `CHROME_PATH`.
+
+Для ручного прогона в браузере запустите сервер на отдельном порту, чтобы исключить влияние кэша установленной PWA.
 
 ```bash
 python3 -m http.server 3001 --bind 127.0.0.1
@@ -70,7 +72,7 @@ python3 -m http.server 3001 --bind 127.0.0.1
 
 GitHub Pages публикует статические файлы из корня `main`. В **Settings → Pages** этому соответствует **Deploy from a branch → main → / (root)**. Изменения готовьте в отдельной ветке и проверяйте через pull request. После публикации проверьте результат в **Actions → pages build and deployment**. [Открыть Ledger](https://the1shenov.github.io/Lotm/)
 
-При изменении кэшируемых файлов задайте новую уникальную версию `CACHE_VERSION` в `sw.js`, сохраняя префикс `pf-cache-`. При добавлении или перемещении ресурса обновите `PRECACHE_PATHS`. Сохраняйте публичный путь `/Lotm/`, адрес Service Worker и относительные `start_url` и `scope` манифеста. Установленная PWA получает новую оболочку по кнопке **Обновить**. После активации проверьте повторный запуск без сети и доступность ранее сохранённых операций.
+При изменении кэшируемых файлов задайте новую уникальную версию `CACHE_SCHEMA_VERSION` в `sw.js`, сохраняя префикс `pf-cache-`. При добавлении или перемещении ресурса обновите `PRECACHE_PATHS`. Сохраняйте публичный путь `/Lotm/`, адрес Service Worker и относительные `start_url` и `scope` манифеста. Установленная PWA получает новую оболочку по кнопке **Обновить**. После активации проверьте повторный запуск без сети и доступность ранее сохранённых операций.
 
 ## Установка PWA на телефон
 
@@ -119,15 +121,7 @@ Excel разбирается локально в браузерном рабоч
 
 ## Сборка Android APK
 
-Исходники Android-обёртки, конфигурация Capacitor и Gradle Wrapper доступны в ветке `feature/ledger-android`. Для сборки версии из открытого PR создайте отдельную рабочую копию из корня репозитория. [PR №5](https://github.com/the1shenov/Lotm/pull/5)
-
-```bash
-git fetch origin feature/ledger-android
-git worktree add --detach ../ledger-android FETCH_HEAD
-cd ../ledger-android
-```
-
-Требуются Node.js 22, JDK 21, Android SDK Platform 35 и Build Tools 34.0.0 и 35.0.0. Запустите сборку из рабочей копии Android.
+Android-проект уже находится в каталоге `android/`. Для сборки из корня репозитория понадобятся Node.js 24, JDK 21, Android SDK Platform 35 и Build Tools 34.0.0 и 35.0.0.
 
 ```bash
 npm ci
@@ -137,6 +131,8 @@ cd android
 ./gradlew :app:testReleaseUnitTest :app:assembleRelease
 ```
 
-Gradle создаёт `app/build/outputs/apk/release/app-release-unsigned.apk` относительно каталога `android/`. Для установки обновления поверх существующего APK нужны прежние `applicationId` (`kg.ledger.personal`) и сертификат подписи, а также увеличенный `versionCode` (`LEDGER_VERSION_CODE` при сборке). Ключ и пароль должны храниться вне репозитория. Команды подписи и порядок выпуска описаны в [инструкции Android для PR №5](https://github.com/the1shenov/Lotm/blob/3a08c0451d24b5b09144dd33f096f9624e124e7c/ANDROID.md).
+Команда `npm run android:sync` заново создаёт `android-web/` и синхронизирует его с Capacitor. Правьте исходники в корне проекта и повторяйте синхронизацию после изменений веб-версии.
+
+Готовый APK без подписи находится в `android/app/build/outputs/apk/release/app-release-unsigned.apk`. Для обновления существующей установки сохраните `applicationId` (`kg.ledger.personal`), используйте прежний сертификат и увеличьте `LEDGER_VERSION_CODE` перед запуском Gradle. Подробнее о [подписи и выпуске APK](docs/ANDROID.md).
 
 Хранилища PWA и APK раздельные. Для перехода с одного варианта на другой используйте JSON-копию по инструкции выше.

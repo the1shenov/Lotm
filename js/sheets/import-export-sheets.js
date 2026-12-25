@@ -1,6 +1,6 @@
 // CSV export, JSON backup preview/restore, MBank Excel Web Worker import, and CSV bank import sheets.
-import { getTodayLocalYMD } from '../finance.js';
-import { saveState } from '../storage.js';
+import { getTodayLocalYMD } from '../domain/finance.js';
+import { saveState } from '../platform/storage.js';
 import {
   applyBankCSVImport,
   applyMBankImport,
@@ -10,12 +10,12 @@ import {
   previewAndValidateBackup,
   previewBankCSVImport,
   previewMBankImport,
-} from '../import-export.js';
-import { bankKinds, isRefund, isSelected, selectionSummary } from '../mbank-review.js';
-import { MBANK_MAX_BYTES } from '../mbank-workbook.js';
-import { clearNode, el, openConfirmDialog } from '../ui.js';
-import { getStorageSession, isNativeAndroid } from '../platform.js';
-import { clearUndoBuffer } from '../transactions.js';
+} from '../io/import-export.js';
+import { bankKinds, isRefund, isSelected, selectionSummary } from '../domain/mbank-review.js';
+import { MBANK_MAX_BYTES } from '../io/mbank-workbook.js';
+import { clearNode, el, openConfirmDialog } from '../ui/components.js';
+import { getStorageSession, isNativeAndroid } from '../platform/runtime.js';
+import { clearUndoBuffer } from '../domain/transactions.js';
 import {
   app,
   commitState,
@@ -27,7 +27,7 @@ import {
   toastManager,
   undoBuffer,
   writeProfile,
-} from '../store.js';
+} from '../ui/store.js';
 
 export function openCSVExportSheet() {
   let scope = 'all';
@@ -175,7 +175,7 @@ export async function readMBankFile(file) {
   if (file.size > MBANK_MAX_BYTES) throw new Error('Выберите Excel-файл размером до 10 МБ');
   const bytes = await file.arrayBuffer();
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('../mbank-worker.js', import.meta.url));
+    const worker = new Worker(new URL('../io/mbank-worker.js', import.meta.url));
     const finish = (callback, value) => {
       clearTimeout(timer);
       worker.terminate();

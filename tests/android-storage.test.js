@@ -1,5 +1,5 @@
 import { suite, test, assert } from './harness.js';
-import { createAndroidStorage, androidStoreLimitBytes, applyAndroidScreenPrivacy } from '../js/android.js';
+import { createAndroidStorage, androidStoreLimitBytes, applyAndroidScreenPrivacy } from '../js/platform/android.js';
 import {
   enableDemoMode,
   disableDemoMode,
@@ -7,11 +7,11 @@ import {
   resetPersonalData,
   saveState,
   STORAGE_KEY,
-} from '../js/storage.js';
-import { createAccount, deleteOrResolveAccount } from '../js/accounts.js';
-import { createTransaction } from '../js/transactions.js';
-import { createGoal, contributeToGoal, computeGoalStatus } from '../js/budget.js';
-import { createBackupPayload, previewAndValidateBackup } from '../js/import-export.js';
+} from '../js/platform/storage.js';
+import { createAccount, deleteOrResolveAccount } from '../js/domain/accounts.js';
+import { createTransaction } from '../js/domain/transactions.js';
+import { createGoal, contributeToGoal, computeGoalStatus } from '../js/domain/budget.js';
+import { createBackupPayload, previewAndValidateBackup } from '../js/io/import-export.js';
 
 function mock() {
   let snapshot = { revision: 0, payload: '{}' };

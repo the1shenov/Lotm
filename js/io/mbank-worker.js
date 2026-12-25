@@ -1,4 +1,4 @@
-importScripts('../vendor/xlsx.full.min.js');
+importScripts('../../vendor/xlsx.full.min.js');
 
 self.onmessage = async ({ data }) => {
   try {

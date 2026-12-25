@@ -144,7 +144,7 @@ function collectDeclaredNames(cleanCode) {
 }
 
 suite('PWA & Security Integrity Checks', () => {
-  test('every static ES module imported from app.js and mbank-worker.js is listed in sw.js PRECACHE_PATHS', async () => {
+  test('sw.js precaches the app shell, module graph, workers and their scripts', async () => {
     if (!isNode) skip('Требуется Node.js для чтения файловой системы');
     const fs = await import('node:fs');
     const path = await import('node:path');
@@ -158,22 +158,26 @@ suite('PWA & Security Integrity Checks', () => {
       [...precacheMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]),
     );
 
+    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+    const queue = [
+      './index.html',
+      ...Array.from(html.matchAll(/\b(?:src|href)=["'](\.\/[^"']+)["']/g), (m) => m[1]),
+      ...manifest.icons.map((icon) => icon.src),
+    ];
     const visited = new Set();
-    const queue = ['./js/app.js', './js/mbank-worker.js'];
     while (queue.length > 0) {
       const rel = queue.shift();
       if (visited.has(rel)) continue;
       visited.add(rel);
       assert.ok(precacheSet.has(rel), `Missing from sw.js PRECACHE_PATHS: ${rel}`);
 
-      const abs = path.join(root, rel.slice(2));
-      assert.ok(fs.existsSync(abs), `File does not exist: ${rel}`);
-      const code = fs.readFileSync(abs, 'utf8');
-      const importRe = /(?:from|import)\s*\(?['"](\.\.?\/[^'"]+\.js)['"]\)?/g;
-      let match;
-      while ((match = importRe.exec(code)) !== null) {
-        const resolved = './' + path.relative(root, path.resolve(path.dirname(abs), match[1])).replace(/\\/g, '/');
-        if (!visited.has(resolved)) queue.push(resolved);
+      if (!rel.startsWith('./js/')) continue;
+      const code = fs.readFileSync(path.join(root, rel), 'utf8');
+      // Module specifiers, new Worker(new URL(..., import.meta.url)) and importScripts.
+      const importRe = /(?:\bfrom|\bimport(?:Scripts)?|new\s+URL)\s*\(?\s*['"](\.\.?\/[^'"]+\.js)['"]/g;
+      for (const [, specifier] of code.matchAll(importRe)) {
+        queue.push('./' + path.posix.join(path.posix.dirname(rel), specifier));
       }
     }
 
@@ -181,6 +185,7 @@ suite('PWA & Security Integrity Checks', () => {
     for (const rel of precacheSet) {
       if (rel === './') continue;
       assert.ok(fs.existsSync(path.join(root, rel.slice(2))), `Stale PRECACHE_PATHS entry: ${rel}`);
+      if (rel.endsWith('.js')) assert.ok(visited.has(rel), `Unreachable precached script: ${rel}`);
     }
   });
 

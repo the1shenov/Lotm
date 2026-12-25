@@ -1,7 +1,7 @@
 // Account detail, editor, safe deletion/merge, explicit dependency resolution before archive,
 // and account restoration from archive.
-import { formatTyiynForInput } from '../finance.js';
-import { ACCOUNT_PRESETS } from '../storage.js';
+import { formatTyiynForInput } from '../domain/finance.js';
+import { ACCOUNT_PRESETS } from '../platform/storage.js';
 import {
   ACCOUNT_TYPES,
   archiveAccount,
@@ -12,14 +12,14 @@ import {
   resolveAccountDependencies,
   restoreAccount,
   updateAccount,
-} from '../accounts.js';
-import { sortTransactionsNewestFirst } from '../transactions.js';
+} from '../domain/accounts.js';
+import { sortTransactionsNewestFirst } from '../domain/transactions.js';
 import {
   clearNode,
   el,
   icon,
   openConfirmDialog,
-} from '../ui.js';
+} from '../ui/components.js';
 import {
   actions,
   app,
@@ -28,7 +28,7 @@ import {
   fmt,
   sheetManager,
   toastManager,
-} from '../store.js';
+} from '../ui/store.js';
 import { renderTransactionRow } from '../views/home.js';
 
 export function openAccountDetailSheet(accountId) {

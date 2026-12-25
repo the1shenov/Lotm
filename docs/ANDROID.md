@@ -36,7 +36,23 @@ System WebView for modern XLS parsing and ES modules.
    workflow run. A different signing certificate is rejected by the script and
    cannot update the installed app.
 
-To build locally: install the SDK and build-tools 34.0.0 and 35.0.0, then run
-`npm ci`, `npm test`, `npm run android:sync`, and from `android/` run
-`./gradlew :app:assembleRelease`. Sign with `scripts/sign-android.sh` using
-`LEDGER_KEYSTORE` and `LEDGER_PASSWORD_FILE` paths outside the repository.
+## Local build and signing
+
+Follow the [build steps in the README](../README.md#сборка-android-apk).
+Run commands from the repository root unless a step changes the directory.
+
+Before Capacitor sync, [prepare-android.mjs](../scripts/prepare-android.mjs)
+recreates `android-web/` from `index.html`, `manifest.json`, `js/`, `css/`,
+`icons/` and `vendor/`. The native app uses bundled files and skips Service
+Worker registration. The worker for Excel imports is included under `js/io/`.
+
+If the PWA artwork changes, run `python3 scripts/make-ledger-icons.py` with
+Pillow installed to regenerate the native launcher and splash images.
+
+Set `ANDROID_HOME` to the SDK directory. Set `LEDGER_KEYSTORE` and
+`LEDGER_PASSWORD_FILE` to paths outside the repository. From the repository
+root, sign and verify the APK with the [signing script](../scripts/sign-android.sh).
+
+```bash
+bash scripts/sign-android.sh android/app/build/outputs/apk/release/app-release-unsigned.apk Ledger.apk
+```

@@ -1,5 +1,5 @@
 import { suite, test, assert } from './harness.js';
-import { createDefaultState, validateState } from '../js/storage.js';
+import { createDefaultState, validateState } from '../js/platform/storage.js';
 import {
   createAccount,
   updateAccount,
@@ -10,9 +10,9 @@ import {
   resolveAccountDependencies,
   archiveAccount,
   restoreAccount,
-} from '../js/accounts.js';
-import { createGoal, contributeToGoal, computeGoalStatus, createRecurring, confirmRecurringPayment } from '../js/budget.js';
-import { MAX_AMOUNT_TYIYN } from '../js/finance.js';
+} from '../js/domain/accounts.js';
+import { createGoal, contributeToGoal, computeGoalStatus, createRecurring, confirmRecurringPayment } from '../js/domain/budget.js';
+import { MAX_AMOUNT_TYIYN } from '../js/domain/finance.js';
 import {
   createTransaction,
   updateTransaction,
@@ -24,7 +24,7 @@ import {
   updateCategory,
   filterTransactions,
   groupTransactionsByDay,
-} from '../js/transactions.js';
+} from '../js/domain/transactions.js';
 
 function seedTwoAccounts() {
   let state = createDefaultState();

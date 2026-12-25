@@ -1,9 +1,9 @@
 // Onboarding screen for new profiles and verified recovery creation.
-import { parseAmountToTyiyn } from '../finance.js';
-import { ACCOUNT_PRESETS } from '../storage.js';
-import { createAccount } from '../accounts.js';
-import { clearNode, el, haptic, icon, openConfirmDialog } from '../ui.js';
-import { getStorageSession } from '../platform.js';
+import { parseAmountToTyiyn } from '../domain/finance.js';
+import { ACCOUNT_PRESETS } from '../platform/storage.js';
+import { createAccount } from '../domain/accounts.js';
+import { clearNode, el, haptic, icon, openConfirmDialog } from '../ui/components.js';
+import { getStorageSession } from '../platform/runtime.js';
 import {
   app,
   commitState,
@@ -11,7 +11,7 @@ import {
   downloadRawAction,
   switchDemoMode,
   toastManager,
-} from '../store.js';
+} from '../ui/store.js';
 
 export function renderOnboarding(recovery) {
   dom.onboardingRoot.hidden = false;

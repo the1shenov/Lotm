@@ -1,4 +1,4 @@
-import { bankKinds } from '../mbank-review.js';
+import { bankKinds } from '../domain/mbank-review.js';
 import {
   addDaysLocal,
   formatHumanDateRU,
@@ -7,24 +7,24 @@ import {
   parseAmountToTyiyn,
   safeSum,
   shiftMonth,
-} from '../finance.js';
+} from '../domain/finance.js';
 import {
   computeAllAccountBalances,
-} from '../accounts.js';
+} from '../domain/accounts.js';
 import {
   filterTransactions,
   groupTransactionsByDay,
-} from '../transactions.js';
+} from '../domain/transactions.js';
 import { createStatementInput } from './settings.js';
-import { computeAnalytics } from '../analytics.js';
-import { renderBalanceSparkline } from '../charts.js';
+import { computeAnalytics } from '../domain/analytics.js';
+import { renderBalanceSparkline } from '../ui/charts.js';
 import {
   animateMoneyValue,
   clearNode,
   el,
   haptic,
   icon,
-} from '../ui.js';
+} from '../ui/components.js';
 import {
   actions,
   app,
@@ -34,7 +34,7 @@ import {
   switchDemoMode,
   updateSettings,
   views,
-} from '../store.js';
+} from '../ui/store.js';
 
 const HISTORY_PAGE_SIZE = 60;
 let historyVisibleLimit = HISTORY_PAGE_SIZE;

@@ -6,8 +6,8 @@ import {
   WEEKDAY_SHORT_SUN_RU,
   formatBasisPoints,
   safeAdd,
-} from './finance.js';
-import { clearNode, el, haptic, icon, svgEl } from './ui.js';
+} from '../domain/finance.js';
+import { clearNode, el, haptic, icon, svgEl } from './components.js';
 
 let gradientSeq = 0;
 function nextGradId(prefix) {
