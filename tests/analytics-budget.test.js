@@ -1,8 +1,8 @@
 import { suite, test, assert } from './harness.js';
-import { createBackupPayload, previewAndValidateBackup } from '../js/import-export.js';
-import { createDefaultState } from '../js/storage.js';
-import { createAccount, computeTotalBalance, deleteOrResolveAccount, resolveAccountDependencies } from '../js/accounts.js';
-import { createTransaction } from '../js/transactions.js';
+import { createBackupPayload, previewAndValidateBackup } from '../js/io/import-export.js';
+import { createDefaultState } from '../js/platform/storage.js';
+import { createAccount, computeTotalBalance, deleteOrResolveAccount, resolveAccountDependencies } from '../js/domain/accounts.js';
+import { createTransaction } from '../js/domain/transactions.js';
 import {
   setMonthlyBudget,
   computeMonthlyBudgetStatus,
@@ -15,9 +15,9 @@ import {
   updateRecurring,
   getRecurringStatus,
   confirmRecurringPayment,
-} from '../js/budget.js';
-import { getPeriodBounds, getPreviousPeriodBounds } from '../js/finance.js';
-import { computeAnalytics, generateFinancialInsights } from '../js/analytics.js';
+} from '../js/domain/budget.js';
+import { getPeriodBounds, getPreviousPeriodBounds } from '../js/domain/finance.js';
+import { computeAnalytics, generateFinancialInsights } from '../js/domain/analytics.js';
 
 function buildFixtureState() {
   let state = createDefaultState();

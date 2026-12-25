@@ -4,8 +4,8 @@ import {
   getTodayLocalYMD,
   isValidLocalDate,
   shiftMonth,
-} from '../finance.js';
-import { computeAnalytics, generateFinancialInsights } from '../analytics.js';
+} from '../domain/finance.js';
+import { computeAnalytics, generateFinancialInsights } from '../domain/analytics.js';
 import {
   renderCalendarHeatmap,
   renderCategoryHorizontalBars,
@@ -13,9 +13,9 @@ import {
   renderDailyExpensesBarChart,
   renderExpenseDonutChart,
   renderMonthlyComparisonChart,
-} from '../charts.js';
-import { clearNode, el, icon } from '../ui.js';
-import { app, fmt, views } from '../store.js';
+} from '../ui/charts.js';
+import { clearNode, el, icon } from '../ui/components.js';
+import { app, fmt, views } from '../ui/store.js';
 
 export function renderAnalyticsView() {
   const container = views.analytics;

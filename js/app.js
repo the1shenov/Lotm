@@ -4,11 +4,11 @@ import {
   haptic,
   icon,
   initKeyboardViewportSync,
-} from './ui.js';
+} from './ui/components.js';
 import {
   initPlatform,
   minimizeAndroidApp,
-} from './platform.js';
+} from './platform/runtime.js';
 import {
   app,
   applyThemeAndPrefs,
@@ -20,7 +20,7 @@ import {
   sheetManager,
   showRecoveryNotice,
   views,
-} from './store.js';
+} from './ui/store.js';
 import { renderOnboarding } from './views/onboarding.js';
 import { renderHomeView } from './views/home.js';
 import { renderAnalyticsView } from './views/analytics.js';

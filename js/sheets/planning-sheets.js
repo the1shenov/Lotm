@@ -3,7 +3,7 @@ import {
   formatTyiynForInput,
   getMonthRangeLabel,
   getTodayLocalYMD,
-} from '../finance.js';
+} from '../domain/finance.js';
 import {
   contributeToGoal,
   createGoal,
@@ -13,18 +13,18 @@ import {
   setMonthlyBudget,
   updateGoal,
   updateRecurring,
-} from '../budget.js';
+} from '../domain/budget.js';
 import {
   PICKABLE_COLORS,
   clearNode,
   el,
-} from '../ui.js';
+} from '../ui/components.js';
 import {
   app,
   commitState,
   sheetManager,
   toastManager,
-} from '../store.js';
+} from '../ui/store.js';
 
 export function openBudgetEditorSheet(ym) {
   const currentEntry = app.state.budgets[ym] || { overallLimit: 0, categoryLimits: {} };

@@ -5,16 +5,16 @@ import {
   assertSafeInteger,
   isValidLocalDate,
   parseAmountToTyiyn,
-} from './finance.js';
+} from '../domain/finance.js';
 import {
   SCHEMA_VERSION,
   migrateState,
   validatePreMigrationStructure,
   validateState,
-} from './storage.js';
-import { annotateMBankDuplicates, classifyOperation, isRefund, isSelected } from './mbank-review.js';
-import { computeAccountMetrics } from './accounts.js';
-import { createTransactionsBatch, sortTransactionsNewestFirst } from './transactions.js';
+} from '../platform/storage.js';
+import { annotateMBankDuplicates, classifyOperation, isRefund, isSelected } from '../domain/mbank-review.js';
+import { computeAccountMetrics } from '../domain/accounts.js';
+import { createTransactionsBatch, sortTransactionsNewestFirst } from '../domain/transactions.js';
 
 export function sanitizeCSVFormulaCell(value) {
   if (value === null || value === undefined) return '';

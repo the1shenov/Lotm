@@ -5,17 +5,17 @@ import {
   getCurrentLocalYM,
   getTodayLocalYMD,
   shiftMonth,
-} from './finance.js';
+} from '../domain/finance.js';
 import {
   disableDemoMode,
   enableDemoMode,
   saveState,
-} from './storage.js';
-import { clearUndoBuffer, createUndoBuffer } from './transactions.js';
+} from '../platform/storage.js';
+import { clearUndoBuffer, createUndoBuffer } from '../domain/transactions.js';
 import {
   MERGED_TRANSFERS_BACKUP_VERSION,
   createBackupPayload,
-} from './import-export.js';
+} from '../io/import-export.js';
 import {
   BottomSheetManager,
   ToastManager,
@@ -24,14 +24,14 @@ import {
   haptic,
   icon,
   openConfirmDialog,
-} from './ui.js';
+} from './components.js';
 import {
   getStorageSession,
   isNativeAndroid,
   syncNativeScreenPrivacy,
   syncNativeSystemBars,
   triggerDownload,
-} from './platform.js';
+} from '../platform/runtime.js';
 
 export const views = {
   home: document.getElementById('view-home'),

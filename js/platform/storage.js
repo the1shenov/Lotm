@@ -1,4 +1,4 @@
-import { validBankMeta } from './mbank-review.js';
+import { validBankMeta } from '../domain/mbank-review.js';
 // LocalStorage persistence, schema versioning & migrations, strict validation,
 // quota handling, and isolated demo sandbox.
 
@@ -8,7 +8,7 @@ import {
   isValidLocalDate,
   isValidYearMonth,
   shiftMonth,
-} from './finance.js';
+} from '../domain/finance.js';
 
 export const SCHEMA_VERSION = 2;
 export const STORAGE_KEY = 'pf_data_v2';

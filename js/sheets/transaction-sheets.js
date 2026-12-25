@@ -3,7 +3,7 @@ import {
   formatTyiynForInput,
   getCurrentLocalYM,
   getTodayLocalYMD,
-} from '../finance.js';
+} from '../domain/finance.js';
 import {
   createCustomCategory,
   createTransaction,
@@ -11,7 +11,7 @@ import {
   undoLastDelete,
   updateCategory,
   updateTransaction,
-} from '../transactions.js';
+} from '../domain/transactions.js';
 import {
   PICKABLE_CATEGORY_ICONS,
   PICKABLE_COLORS,
@@ -20,7 +20,7 @@ import {
   haptic,
   icon,
   openConfirmDialog,
-} from '../ui.js';
+} from '../ui/components.js';
 import {
   actions,
   app,
@@ -30,7 +30,7 @@ import {
   toastManager,
   undoBuffer,
   updateSettings,
-} from '../store.js';
+} from '../ui/store.js';
 
 export function openProfileQuickSheet() {
   const nameInput = el('input', {

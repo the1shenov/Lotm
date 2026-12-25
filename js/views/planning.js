@@ -5,7 +5,7 @@ import {
   getMonthRangeLabel,
   getTodayLocalYMD,
   shiftMonth,
-} from '../finance.js';
+} from '../domain/finance.js';
 import {
   computeExpenseForecast,
   computeGoalStatus,
@@ -13,8 +13,8 @@ import {
   confirmRecurringPayment,
   getRecurringStatus,
   updateRecurring,
-} from '../budget.js';
-import { clearNode, el, icon, openConfirmDialog } from '../ui.js';
+} from '../domain/budget.js';
+import { clearNode, el, icon, openConfirmDialog } from '../ui/components.js';
 import {
   actions,
   app,
@@ -24,7 +24,7 @@ import {
   openMonthYearPicker,
   toastManager,
   views,
-} from '../store.js';
+} from '../ui/store.js';
 
 export function renderPlanningView() {
   const container = views.planning;

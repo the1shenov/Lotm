@@ -3,26 +3,26 @@
 import {
   getRecoveryArchive,
   resetPersonalData,
-} from '../storage.js';
+} from '../platform/storage.js';
 import {
   computeAccountMetrics,
   restoreAccount,
-} from '../accounts.js';
+} from '../domain/accounts.js';
 import {
   clearNode,
   el,
   haptic,
   icon,
   openConfirmDialog,
-} from '../ui.js';
+} from '../ui/components.js';
 import {
   getStorageSession,
   isNativeAndroid,
   syncNativeScreenPrivacy,
-} from '../platform.js';
+} from '../platform/runtime.js';
 import {
   clearUndoBuffer,
-} from '../transactions.js';
+} from '../domain/transactions.js';
 import {
   actions,
   app,
@@ -39,7 +39,7 @@ import {
   updateSettings,
   views,
   writeProfile,
-} from '../store.js';
+} from '../ui/store.js';
 
 const MAX_TEXT_IMPORT_BYTES = 15 * 1024 * 1024;
 

@@ -1,12 +1,12 @@
 import { suite, test, assert } from './harness.js';
-import { parseMBankWorkbook, assertSafeXlsxZip } from '../js/mbank-workbook.js';
-import { createBackupPayload, previewAndValidateBackup, previewMBankImport, applyMBankImport } from '../js/import-export.js';
-import { createDefaultState, validateState, saveState } from '../js/storage.js';
-import { createAccount, computeAccountMetrics } from '../js/accounts.js';
-import { createTransaction } from '../js/transactions.js';
+import { parseMBankWorkbook, assertSafeXlsxZip } from '../js/io/mbank-workbook.js';
+import { createBackupPayload, previewAndValidateBackup, previewMBankImport, applyMBankImport } from '../js/io/import-export.js';
+import { createDefaultState, validateState, saveState } from '../js/platform/storage.js';
+import { createAccount, computeAccountMetrics } from '../js/domain/accounts.js';
+import { createTransaction } from '../js/domain/transactions.js';
 
-import { selectionSummary, classifyOperation } from '../js/mbank-review.js';
-import { computeAnalytics } from '../js/analytics.js';
+import { selectionSummary, classifyOperation } from '../js/domain/mbank-review.js';
+import { computeAnalytics } from '../js/domain/analytics.js';
 
 const XLSX = globalThis.XLSX || (await import('../vendor/xlsx.full.min.js')).default;
 const HEADER = ['Дата', 'Получатель/Плательщик', 'Дебет', 'Кредит', 'Операция'];

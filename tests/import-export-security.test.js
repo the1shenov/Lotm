@@ -1,8 +1,8 @@
 import { suite, test, assert } from './harness.js';
-import { createDefaultState, migrateState, validateState } from '../js/storage.js';
-import { parseAmountToTyiyn } from '../js/finance.js';
-import { createAccount } from '../js/accounts.js';
-import { createTransaction } from '../js/transactions.js';
+import { createDefaultState, migrateState, validateState } from '../js/platform/storage.js';
+import { parseAmountToTyiyn } from '../js/domain/finance.js';
+import { createAccount } from '../js/domain/accounts.js';
+import { createTransaction } from '../js/domain/transactions.js';
 import {
   exportTransactionsToCSV,
   sanitizeCSVFormulaCell,
@@ -13,7 +13,7 @@ import {
   guessCSVColumnMapping,
   previewBankCSVImport,
   applyBankCSVImport,
-} from '../js/import-export.js';
+} from '../js/io/import-export.js';
 
 function seedImportExportState() {
   let state = createDefaultState();

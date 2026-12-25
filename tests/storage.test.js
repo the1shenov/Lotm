@@ -1,5 +1,5 @@
 import { suite, test, assert } from './harness.js';
-import { matchesRecoveryFile } from '../js/ui.js';
+import { matchesRecoveryFile } from '../js/ui/components.js';
 import {
   SCHEMA_VERSION,
   STORAGE_KEY,
@@ -18,7 +18,7 @@ import {
   resetPersonalData,
   getStorageUsageInfo,
   getRecoveryArchive,
-} from '../js/storage.js';
+} from '../js/platform/storage.js';
 
 function createMemoryStorage({ throwOnSet = null } = {}) {
   const map = new Map();

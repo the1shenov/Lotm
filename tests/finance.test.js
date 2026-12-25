@@ -19,7 +19,7 @@ import {
   getPreviousPeriodBounds,
   getMonthRangeLabel,
   getWeekdayIndex,
-} from '../js/finance.js';
+} from '../js/domain/finance.js';
 
 suite('Finance — Tyiyn Parsing & Precision', () => {
   test('parses comma and dot decimals to integer tyiyns without floats', () => {
